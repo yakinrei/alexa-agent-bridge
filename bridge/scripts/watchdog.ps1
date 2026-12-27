@@ -3,7 +3,8 @@
 # On failure, invokes start.ps1 and logs every line of output to bridge/watchdog.log.
 
 param(
-    [int]$IntervalSeconds = 30
+    [int]$IntervalSeconds = 30,
+    [switch]$Once
 )
 
 $ErrorActionPreference = "Continue"
@@ -37,7 +38,11 @@ function Read-DotEnvValue([string]$Key) {
 $Port = Read-DotEnvValue "BRIDGE_PORT"
 if (-not $Port) { $Port = "8787" }
 
-Write-WatchdogLog "[WATCHDOG] Started (interval=${IntervalSeconds}s, port=$Port)"
+if ($Once) {
+    Write-WatchdogLog "[WATCHDOG] One-shot mode (-Once): checks once, heals once if broken, and exits."
+} else {
+    Write-WatchdogLog "[WATCHDOG] Started (interval=${IntervalSeconds}s, port=$Port)"
+}
 $ConsecutiveFails = 0
 
 while ($true) {
@@ -79,7 +84,7 @@ while ($true) {
         $ConsecutiveFails++
         Write-WatchdogLog "[ALERT] fail #$ConsecutiveFails -> local=$localOk cloudflared=$cfOk public=$publicOk"
 
-        if ((-not $localOk) -or (-not $cfOk) -or ($ConsecutiveFails -ge 2)) {
+        if ($Once -or (-not $localOk) -or (-not $cfOk) -or ($ConsecutiveFails -ge 2)) {
             Write-WatchdogLog "[HEAL] Running start.ps1 to restore services and update Amazon..."
             try {
                 $cureOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $StartScript 2>&1
@@ -94,5 +99,6 @@ while ($true) {
         }
     }
 
+    if ($Once) { break }
     Start-Sleep -Seconds $IntervalSeconds
 }

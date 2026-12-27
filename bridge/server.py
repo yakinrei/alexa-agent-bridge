@@ -52,8 +52,8 @@ logging.basicConfig(
 log = logging.getLogger("alexa_bridge")
 
 
-def load_dotenv(path: Path) -> None:
-    """Minimal .env loader (does not override already-set environment variables)."""
+def load_dotenv(path: Path, override: bool = False) -> None:
+    """Minimal .env loader (optionally refreshes already-set environment variables)."""
     if not path.is_file():
         return
     for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -63,7 +63,7 @@ def load_dotenv(path: Path) -> None:
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
+        if key and (override or key not in os.environ):
             os.environ[key] = value
 
 
@@ -84,6 +84,7 @@ VOICEMONKEY_TOKEN = os.environ.get("VOICEMONKEY_TOKEN", "").strip()
 VOICEMONKEY_DEVICE = os.environ.get("VOICEMONKEY_DEVICE", "").strip()
 VOICEMONKEY_API_VERSION = os.environ.get("VOICEMONKEY_API_VERSION", "v3").strip().lower()
 VOICEMONKEY_URL = os.environ.get("VOICEMONKEY_URL", "").strip()
+AUTO_HEAL_ON_ERROR = os.environ.get("AUTO_HEAL_ON_ERROR", "true").strip().lower() not in ("0", "false", "no", "off")
 
 BRIDGE_CONFIG_PATH = BASE_DIR / "config.json"
 SHARED_CONFIG_PATH = PLUGIN_ROOT / "config.json"
@@ -319,25 +320,83 @@ def _announce_result(result_ok: bool, project_name: str, summary: str, locale_da
         speak_via_voicemonkey(t(locale_data, "mission_done", name=spoken_name))
 
 
-def dispatch_task(project_name: str, task: str, locale_data: dict[str, Any]) -> None:
-    overrides = load_bridge_projects()
-    backend = _select_backend_for_project(project_name, overrides)
-    target = _resolve_target(project_name, backend, overrides)
-    tag_id = f"alexa-{int(time.time() * 1000)}"
-    prompt = _build_agent_prompt(task, project_name, tag_id, locale_data, backend.name)
+def _refresh_env_once() -> None:
+    """Reload bridge/.env to pick up rotated credentials/paths before retrying once."""
+    load_dotenv(BASE_DIR / ".env", override=True)
 
-    result = backend.run_task(
+
+def _run_with_one_shot_heal(
+    project_name: str,
+    task: str,
+    locale_data: dict[str, Any],
+    tag_id: str,
+    is_create: bool = False,
+    created_path: Path | None = None,
+) -> tuple[bool, str, bool]:
+    """Run a task; on error, reload env/projects once and retry the same command exactly once."""
+    max_attempts = 2 if AUTO_HEAL_ON_ERROR else 1
+    last_result = None
+
+    for attempt in range(1, max_attempts + 1):
+        overrides = load_bridge_projects()
+        backend = _select_backend_for_project(project_name, overrides)
+        if is_create:
+            default_task = str(locale_data.get("default_create_task", "Initialize the basic project structure."))
+            folder_note = (
+                f"Project directory created at: {created_path}\n"
+                if created_path
+                else "PROJECTS_BASE_DIR is not configured; suggest where to save files.\n"
+            )
+            full_task = f"New project: {project_name}\n{folder_note}Initial task: {task or default_task}"
+            prompt = _build_agent_prompt(full_task, project_name, tag_id, locale_data, backend.name)
+            target = str(created_path) if created_path and backend.name != "antigravity" else ""
+            run_task_text = task or default_task
+        else:
+            target = _resolve_target(project_name, backend, overrides)
+            prompt = _build_agent_prompt(task, project_name, tag_id, locale_data, backend.name)
+            run_task_text = task
+
+        last_result = backend.run_task(
+            project_name=project_name,
+            target=target,
+            task=run_task_text,
+            prompt=prompt,
+            tag_id=tag_id,
+            locale_data=locale_data,
+            is_notified=_is_notified,
+        )
+        if last_result.ok or last_result.already_notified:
+            if attempt > 1:
+                log.info("[AUTO-HEAL] Retry succeeded for '%s' (backend=%s).", project_name, backend.name)
+            return last_result.ok, last_result.summary, last_result.already_notified
+
+        log.error(
+            "[%s] %s failed (attempt %d/%d) for '%s': %s",
+            backend.name,
+            "Create project" if is_create else "Task",
+            attempt,
+            max_attempts,
+            project_name,
+            last_result.error,
+        )
+        if attempt < max_attempts:
+            log.info("[AUTO-HEAL] Reloading bridge/.env and project map, then retrying once...")
+            _refresh_env_once()
+
+    assert last_result is not None
+    return False, last_result.summary, last_result.already_notified
+
+
+def dispatch_task(project_name: str, task: str, locale_data: dict[str, Any]) -> None:
+    tag_id = f"alexa-{int(time.time() * 1000)}"
+    ok, summary, already_notified = _run_with_one_shot_heal(
         project_name=project_name,
-        target=target,
         task=task,
-        prompt=prompt,
-        tag_id=tag_id,
         locale_data=locale_data,
-        is_notified=_is_notified,
+        tag_id=tag_id,
+        is_create=False,
     )
-    if not result.ok:
-        log.error("[%s] Task failed for '%s': %s", backend.name, project_name, result.error)
-    _announce_result(result.ok, project_name, result.summary, locale_data, result.already_notified)
+    _announce_result(ok, project_name, summary, locale_data, already_notified)
 
 
 def dispatch_create_project(project_name: str, task: str, locale_data: dict[str, Any]) -> None:
@@ -349,31 +408,16 @@ def dispatch_create_project(project_name: str, task: str, locale_data: dict[str,
         speak_via_voicemonkey(t(locale_data, "folder_error", name=display_project_name(project_name)))
         return
 
-    overrides = load_bridge_projects()
-    backend = _select_backend_for_project(project_name, overrides)
     tag_id = f"alexa-{int(time.time() * 1000)}"
-    default_task = str(locale_data.get("default_create_task", "Initialize the basic project structure."))
-    folder_note = (
-        f"Project directory created at: {created_path}\n"
-        if created_path
-        else "PROJECTS_BASE_DIR is not configured; suggest where to save files.\n"
-    )
-    full_task = f"New project: {project_name}\n{folder_note}Initial task: {task or default_task}"
-    prompt = _build_agent_prompt(full_task, project_name, tag_id, locale_data, backend.name)
-
-    target = str(created_path) if created_path and backend.name != "antigravity" else ""
-    result = backend.run_task(
+    ok, summary, already_notified = _run_with_one_shot_heal(
         project_name=project_name,
-        target=target,
-        task=task or default_task,
-        prompt=prompt,
-        tag_id=tag_id,
+        task=task,
         locale_data=locale_data,
-        is_notified=_is_notified,
+        tag_id=tag_id,
+        is_create=True,
+        created_path=created_path,
     )
-    if not result.ok:
-        log.error("[%s] Create project failed for '%s': %s", backend.name, project_name, result.error)
-    _announce_result(result.ok, project_name, result.summary, locale_data, result.already_notified)
+    _announce_result(ok, project_name, summary, locale_data, already_notified)
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
@@ -435,6 +479,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "supported_locales": sorted(SUPPORTED_ALEXA_LOCALES.keys()),
                     "voicemonkey_configured": bool(VOICEMONKEY_TOKEN and VOICEMONKEY_DEVICE),
                     "voicemonkey_api_version": VOICEMONKEY_API_VERSION,
+                    "auto_heal_on_error": AUTO_HEAL_ON_ERROR,
                     "notifier_enabled": shared.get("enabled", True),
                     "projects_mapped": sorted(projects.keys()),
                     "projects_base_dir_configured": bool(PROJECTS_BASE_DIR),

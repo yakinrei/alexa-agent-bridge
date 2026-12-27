@@ -164,6 +164,60 @@ class TestBackends(unittest.TestCase):
         self.assertEqual(res.summary, "Done")
 
 
+class TestOneShotAutoHeal(unittest.TestCase):
+    def test_retries_once_on_error_and_succeeds(self) -> None:
+        calls = []
+
+        class FlakyBackend:
+            name = "antigravity"
+
+            def resolve_project(self, project_name, overrides=None, default_target=""):
+                return "proj-1"
+
+            def run_task(self, **kwargs):
+                calls.append(kwargs["task"])
+                if len(calls) == 1:
+                    return TaskResult(ok=False, error="HTTP 401")
+                return TaskResult(ok=True, summary="All good now")
+
+        with patch.object(server, "AUTO_HEAL_ON_ERROR", True), patch.object(
+            server, "_select_backend_for_project", return_value=FlakyBackend()
+        ), patch.object(server, "_refresh_env_once") as mock_heal, patch.object(
+            server, "speak_via_voicemonkey"
+        ) as mock_speak:
+            server.dispatch_task("demo", "check deploy", load_locale("en-US")[1])
+
+        self.assertEqual(calls, ["check deploy", "check deploy"])
+        mock_heal.assert_called_once()
+        mock_speak.assert_called_once()
+        self.assertIn("All good now", mock_speak.call_args.args[0])
+
+    def test_stops_after_one_retry_on_persistent_error(self) -> None:
+        calls = []
+
+        class BrokenBackend:
+            name = "claude"
+
+            def resolve_project(self, project_name, overrides=None, default_target=""):
+                return "C:\\tmp\\demo"
+
+            def run_task(self, **kwargs):
+                calls.append(kwargs["task"])
+                return TaskResult(ok=False, error="CLI crashed")
+
+        with patch.object(server, "AUTO_HEAL_ON_ERROR", True), patch.object(
+            server, "_select_backend_for_project", return_value=BrokenBackend()
+        ), patch.object(server, "_refresh_env_once") as mock_heal, patch.object(
+            server, "speak_via_voicemonkey"
+        ) as mock_speak:
+            server.dispatch_task("demo", "run tests", load_locale("en-US")[1])
+
+        self.assertEqual(len(calls), 2)
+        mock_heal.assert_called_once()
+        mock_speak.assert_called_once()
+        self.assertIn("offline", mock_speak.call_args.args[0].lower())
+
+
 class TestAllLocalesHttpSmoke(unittest.TestCase):
     def test_launch_request_all_13_locales(self) -> None:
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
