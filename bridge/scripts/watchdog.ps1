@@ -3,7 +3,7 @@
 # On failure, invokes start.ps1 and logs every line of output to bridge/watchdog.log.
 
 param(
-    [int]$IntervalSeconds = 30,
+    [int]$IntervalSeconds = 120,
     [switch]$Once
 )
 
@@ -87,7 +87,8 @@ while ($true) {
         if ($Once -or (-not $localOk) -or (-not $cfOk) -or ($ConsecutiveFails -ge 2)) {
             Write-WatchdogLog "[HEAL] Running start.ps1 to restore services and update Amazon..."
             try {
-                $cureOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $StartScript 2>&1
+                # Run start.ps1 in-process so no extra console window ever flashes.
+                $cureOutput = & $StartScript 2>&1
                 foreach ($line in $cureOutput) {
                     Write-WatchdogLog "[HEAL-OUT] $line"
                 }

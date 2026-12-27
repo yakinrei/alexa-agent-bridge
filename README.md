@@ -30,7 +30,9 @@ Two-way voice bridge connecting **Amazon Alexa** (via **Voice Monkey v3**) to mu
   - Shared `config.json` controls pause (`enabled`), `quietHours`, and spoken `projectAliases` for both directions.
   - Conversations started via Alexa are skipped by the `Stop` hook (`skipBridgeConversations: true`) so you never hear duplicate announcements.
 - **Zero external dependencies:** Python 3.10+ stdlib for `bridge/`, Node.js 22+ stdlib for `scripts/`.
-- **Auto-heal watchdog (`AutoHeal.bat`):** monitors `server.py`, `cloudflared`, and the public HTTPS URL every 30s and updates your Alexa Skill endpoint via **ASK CLI**.
+- **Two-layer auto-heal (invisible, no flashing windows):**
+  - On-demand inside `server.py` (`AUTO_HEAL_ON_ERROR=true`): if a task fails (e.g., rotated Antigravity token), it reloads `.env` and project discovery **once** and retries the command **once**.
+  - Optional background watchdog (`AutoHeal.bat` / `watchdog.ps1`): checks `server.py`, `cloudflared`, and the public URL every **120s** (configurable via `-IntervalSeconds`, or single check with `-Once`) and runs completely hidden (`-WindowStyle Hidden`). Use `Stop.bat` to shut everything down cleanly.
 - **Guided setup skill (`/alexa-setup`):** walks through prerequisites, Voice Monkey, ASK CLI skill creation (no Developer Console clicking), and verification.
 
 ## Quick Start (Windows PowerShell 5.1)

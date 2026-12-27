@@ -176,7 +176,7 @@ if ($ServerUp) {
     }
     $pyArgs = @($Py.Args) + @("server.py")
     Write-Host "[..] Starting server.py on port $Port..." -ForegroundColor Yellow
-    Start-Process -FilePath $Py.Exe -ArgumentList $pyArgs -WorkingDirectory $BridgeDir -WindowStyle Minimized | Out-Null
+    Start-Process -FilePath $Py.Exe -ArgumentList $pyArgs -WorkingDirectory $BridgeDir -WindowStyle Hidden | Out-Null
 
     $Ready = $false
     for ($i = 0; $i -lt 15; $i++) {
@@ -211,7 +211,7 @@ if ($OldCf) {
 
 if (Test-Path $LogFile) { Remove-Item $LogFile -Force -ErrorAction SilentlyContinue }
 Write-Host "[..] Starting Cloudflare Tunnel..." -ForegroundColor Yellow
-Start-Process -FilePath $CloudflaredExe -ArgumentList "tunnel", "--url", "http://127.0.0.1:$Port", "--logfile", $LogFile -WindowStyle Minimized | Out-Null
+Start-Process -FilePath $CloudflaredExe -ArgumentList "tunnel", "--url", "http://127.0.0.1:$Port", "--logfile", $LogFile -WindowStyle Hidden | Out-Null
 
 $TunnelUrl = ""
 for ($i = 0; $i -lt 50; $i++) {

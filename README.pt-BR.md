@@ -30,7 +30,9 @@ Ponte de voz bidirecional que conecta a **Amazon Alexa** (via **Voice Monkey v3*
   - O `config.json` compartilhado controla pausa (`enabled`), horário silencioso (`quietHours`) e apelidos de pronúncia (`projectAliases`) nos dois sentidos.
   - Conversas iniciadas pela Alexa são ignoradas pelo hook `Stop` (`skipBridgeConversations: true`) para nunca tocar anúncio duplicado.
 - **Zero dependências externas:** biblioteca padrão do Python 3.10+ em `bridge/` e do Node.js 22+ em `scripts/`.
-- **Watchdog de auto-cura (`AutoHeal.bat`):** verifica `server.py`, `cloudflared` e a URL pública a cada 30s e atualiza o Endpoint na Amazon via **ASK CLI**.
+- **Auto-cura em 2 camadas (invisível, sem janelas piscando):**
+  - Sob demanda no `server.py` (`AUTO_HEAL_ON_ERROR=true`): se uma tarefa falhar (ex.: token do Antigravity rotacionado), recarrega `.env` e projetos **1x** e repete o comando **1x**.
+  - Watchdog opcional (`AutoHeal.bat` / `watchdog.ps1`): verifica `server.py`, `cloudflared` e a URL pública a cada **120s** (ajustável com `-IntervalSeconds`, ou checagem única com `-Once`) rodando oculto (`-WindowStyle Hidden`). Use `Stop.bat` para encerrar tudo.
 - **Skill de configuração guiada (`/alexa-setup`):** conduz pré-requisitos, Voice Monkey, criação da skill via ASK CLI (sem clicar no Developer Console) e testes.
 
 ## Início rápido (Windows PowerShell 5.1)
