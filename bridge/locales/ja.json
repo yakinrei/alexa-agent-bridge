@@ -1,0 +1,37 @@
+{
+  "card_title": "Alexa Agent Bridge",
+  "invocation": "プロトコル",
+  "no_space_script": true,
+  "prepositions": ["の"],
+  "carriers": ["プロトコル", "プロジェクト", "プロセス"],
+  "create_words": ["作成", "新規", "作って"],
+  "select_verbs": ["開く", "起動", "開始"],
+  "task_verbs": [
+    "確認",
+    "実行",
+    "調べて",
+    "チェック",
+    "更新",
+    "生成",
+    "要約",
+    "お願い"
+  ],
+  "default_create_task": "プロジェクトの基本構成を初期化してください。",
+  "agent_summary_instruction": "完了したら、Alexaで読み上げやすいようにマークダウンなしの短い日本語の要約（1〜3文）で回答してください。",
+  "speech": {
+    "ask_protocol": "どのプロトコルですか？",
+    "ask_order": "ご用件をどうぞ。",
+    "starting": "プロトコル {name} を開始します。",
+    "starting_default": "プロトコルを開始します。",
+    "unknown_protocol_create": "不明なプロトコルです。作成しますか？",
+    "creating": "プロトコル {name} を作成しています。",
+    "repeat": "通信エラーです。もう一度お願いします。",
+    "mission_done": "プロジェクト {name} のタスクが完了しました。",
+    "mission_done_summary": "プロジェクト {name} のタスクが完了しました。{summary}",
+    "offline": "プロトコル {name} を開始できませんでした。エージェントがオフラインです。",
+    "folder_error": "プロジェクト {name} のフォルダを作成できませんでした。",
+    "goodbye": "プロトコルを終了しました。次の指示をお待ちしています。",
+    "help": "プロジェクト、名前、指示の順に話してください。",
+    "test_voice": "Alexa Agent Bridge の音声テストです。"
+  }
+}

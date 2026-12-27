@@ -1,0 +1,133 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "protokoll",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
+        },
+        {
+          "name": "SelectProtocolIntent",
+          "slots": [
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            }
+          ],
+          "samples": [
+            "{project}",
+            "protokoll {project}",
+            "projekt {project}",
+            "prozess {project}",
+            "öffnen {project}",
+            "öffnen protokoll {project}",
+            "starte {project}",
+            "starte protokoll {project}",
+            "starten {project}",
+            "starten protokoll {project}",
+            "im {project}"
+          ]
+        },
+        {
+          "name": "CreateProjectIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "erstelle {command}",
+            "erstelle protokoll {command}",
+            "erstelle projekt {command}",
+            "erstellen {command}",
+            "erstellen protokoll {command}",
+            "erstellen projekt {command}",
+            "neu {command}",
+            "neu protokoll {command}",
+            "neu projekt {command}"
+          ]
+        },
+        {
+          "name": "RunTaskIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "protokoll {command}",
+            "im protokoll {command}",
+            "projekt {command}",
+            "im projekt {command}",
+            "prozess {command}",
+            "im prozess {command}",
+            "für {command}",
+            "ausführen {command}",
+            "führe {command}",
+            "prüfen {command}",
+            "prüfe {command}",
+            "check {command}",
+            "checke {command}",
+            "suchen {command}",
+            "suche {command}",
+            "zeigen {command}",
+            "zeige {command}",
+            "machen {command}",
+            "mach {command}",
+            "aktualisiere {command}",
+            "aktualisieren {command}",
+            "generiere {command}",
+            "generieren {command}",
+            "fasse zusammen {command}",
+            "zusammenfassen {command}"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "PROJECT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "website"
+              }
+            },
+            {
+              "name": {
+                "value": "app"
+              }
+            },
+            {
+              "name": {
+                "value": "docs"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

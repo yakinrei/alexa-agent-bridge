@@ -1,0 +1,21 @@
+# Secrets & local configuration
+.env
+config.json
+bridge/.env
+bridge/config.json
+
+# Runtime state & logs
+logs/
+state/
+*.log
+bridge/last_tunnel_url.txt
+bridge/manifest*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

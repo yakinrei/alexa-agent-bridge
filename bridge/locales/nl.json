@@ -1,0 +1,43 @@
+{
+  "card_title": "Alexa Agent Bridge",
+  "invocation": "protocol",
+  "no_space_script": false,
+  "prepositions": ["in", "op", "voor"],
+  "carriers": ["protocol", "project", "proces"],
+  "create_words": ["maak", "aanmaken", "nieuw"],
+  "select_verbs": ["open", "start"],
+  "task_verbs": [
+    "voor",
+    "voer",
+    "uitvoeren",
+    "doe",
+    "doen",
+    "controleer",
+    "check",
+    "zoek",
+    "zoeken",
+    "toon",
+    "laat zien",
+    "werk bij",
+    "genereer",
+    "vat samen"
+  ],
+  "default_create_task": "Initialiseer de basisstructuur van het project.",
+  "agent_summary_instruction": "Geef aan het einde een korte samenvatting in het Nederlands (1 tot 3 zinnen, zonder markdown, geschikt om hardop voorgelezen te worden door Alexa).",
+  "speech": {
+    "ask_protocol": "Welk protocol?",
+    "ask_order": "Wat heb je nodig?",
+    "starting": "Protocol {name} wordt gestart.",
+    "starting_default": "Protocol wordt gestart.",
+    "unknown_protocol_create": "Onbekend protocol. Zal ik het aanmaken?",
+    "creating": "Protocol {name} wordt aangemaakt.",
+    "repeat": "Communicatiefout, kun je dat herhalen?",
+    "mission_done": "Missie voltooid voor project {name}.",
+    "mission_done_summary": "Missie voltooid voor project {name}. {summary}.",
+    "offline": "Kon protocol {name} niet starten. Agent offline.",
+    "folder_error": "Kon de map voor project {name} niet aanmaken.",
+    "goodbye": "Protocol voltooid. Wachten op nieuwe opdrachten.",
+    "help": "Zeg: project, de projectnaam en je opdracht. Of maak, naam en taak.",
+    "test_voice": "Audiotest van Alexa Agent Bridge via Voice Monkey."
+  }
+}

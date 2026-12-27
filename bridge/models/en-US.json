@@ -1,0 +1,128 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "protocol",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
+        },
+        {
+          "name": "SelectProtocolIntent",
+          "slots": [
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            }
+          ],
+          "samples": [
+            "{project}",
+            "protocol {project}",
+            "project {project}",
+            "process {project}",
+            "open {project}",
+            "open protocol {project}",
+            "start {project}",
+            "start protocol {project}",
+            "in {project}"
+          ]
+        },
+        {
+          "name": "CreateProjectIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "create {command}",
+            "create protocol {command}",
+            "create project {command}",
+            "new {command}",
+            "new protocol {command}",
+            "new project {command}"
+          ]
+        },
+        {
+          "name": "RunTaskIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "protocol {command}",
+            "in protocol {command}",
+            "project {command}",
+            "in project {command}",
+            "process {command}",
+            "in process {command}",
+            "for {command}",
+            "run {command}",
+            "execute {command}",
+            "ask {command}",
+            "do {command}",
+            "check {command}",
+            "verify {command}",
+            "look {command}",
+            "search {command}",
+            "find {command}",
+            "show {command}",
+            "tell {command}",
+            "update {command}",
+            "build {command}",
+            "generate {command}",
+            "summarize {command}",
+            "fix {command}",
+            "review {command}",
+            "please {command}"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "PROJECT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "website"
+              }
+            },
+            {
+              "name": {
+                "value": "app"
+              }
+            },
+            {
+              "name": {
+                "value": "docs"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

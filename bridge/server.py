@@ -1,0 +1,782 @@
+#!/usr/bin/env python3
+"""Multi-agent, multilingual Alexa webhook bridge (zero external dependencies, Python 3.10+).
+
+Connects an Amazon Alexa Custom Skill -> Voice Monkey TTS ->
+Antigravity | DeepSeek Harness (dsh) | Claude Code | OpenAI Codex CLI.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import hmac
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent
+PLUGIN_ROOT = BASE_DIR.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+from backends import BACKEND_CLASSES, get_backend
+from backends.base import AgentBackend, create_project_folder
+from i18n import (
+    SUPPORTED_ALEXA_LOCALES,
+    load_locale,
+    match_create_prefix,
+    normalize_key,
+    parse_command,
+    parse_create_command,
+    t,
+)
+
+SERVER_LOG_FILE = BASE_DIR / "server.log"
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(SERVER_LOG_FILE, encoding="utf-8"),
+    ],
+)
+log = logging.getLogger("alexa_bridge")
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal .env loader (does not override already-set environment variables)."""
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+load_dotenv(BASE_DIR / ".env")
+
+HOST = os.environ.get("BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1"
+PORT = int(os.environ.get("BRIDGE_PORT", "8787") or "8787")
+DEFAULT_BACKEND = os.environ.get("BACKEND", "antigravity").strip().lower() or "antigravity"
+BRIDGE_LOCALE = os.environ.get("BRIDGE_LOCALE", "en-US").strip() or "en-US"
+DEFAULT_PROJECT_ID = os.environ.get("DEFAULT_PROJECT_ID", "").strip()
+DEFAULT_PROJECT_NAME = os.environ.get("DEFAULT_PROJECT_NAME", "").strip()
+PROJECTS_BASE_DIR = os.environ.get("PROJECTS_BASE_DIR", "").strip()
+
+ALEXA_SKILL_ID = os.environ.get("ALEXA_SKILL_ID", "").strip()
+NOTIFY_SECRET = os.environ.get("NOTIFY_SECRET", "").strip()
+
+VOICEMONKEY_TOKEN = os.environ.get("VOICEMONKEY_TOKEN", "").strip()
+VOICEMONKEY_DEVICE = os.environ.get("VOICEMONKEY_DEVICE", "").strip()
+VOICEMONKEY_API_VERSION = os.environ.get("VOICEMONKEY_API_VERSION", "v3").strip().lower()
+VOICEMONKEY_URL = os.environ.get("VOICEMONKEY_URL", "").strip()
+
+BRIDGE_CONFIG_PATH = BASE_DIR / "config.json"
+SHARED_CONFIG_PATH = PLUGIN_ROOT / "config.json"
+
+_notified_conversations: set[str] = set()
+_notified_lock = threading.Lock()
+
+
+def _is_notified(conv_id: str) -> bool:
+    with _notified_lock:
+        return conv_id in _notified_conversations
+
+
+def _mark_notified(conv_id: str) -> None:
+    if not conv_id:
+        return
+    with _notified_lock:
+        _notified_conversations.add(conv_id)
+        if len(_notified_conversations) > 500:
+            _notified_conversations.clear()
+
+
+def load_json_file(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        log.warning("Could not parse %s: %s", path.name, exc)
+        return {}
+
+
+def load_bridge_projects() -> dict[str, Any]:
+    """Load optional project overrides/aliases from bridge/config.json and PROJECT_MAP env."""
+    projects: dict[str, Any] = {}
+    cfg = load_json_file(BRIDGE_CONFIG_PATH)
+    raw_projects = cfg.get("projects", {})
+    if isinstance(raw_projects, dict):
+        projects.update(raw_projects)
+
+    env_map = os.environ.get("PROJECT_MAP", "").strip()
+    if env_map:
+        try:
+            parsed = json.loads(env_map)
+            if isinstance(parsed, dict):
+                projects.update(parsed)
+        except json.JSONDecodeError as exc:
+            log.warning("Invalid PROJECT_MAP JSON: %s", exc)
+    return projects
+
+
+def load_shared_notifier_config() -> dict[str, Any]:
+    """Read shared notifier settings (enabled, quietHours, projectAliases) from plugin config.json."""
+    return load_json_file(SHARED_CONFIG_PATH)
+
+
+def is_within_quiet_hours(quiet_hours: Any, now: dt.datetime | None = None) -> bool:
+    if not isinstance(quiet_hours, dict) or not quiet_hours.get("enabled"):
+        return False
+    m_start = re.match(r"^(\d{1,2}):(\d{2})$", str(quiet_hours.get("start", "")).strip())
+    m_end = re.match(r"^(\d{1,2}):(\d{2})$", str(quiet_hours.get("end", "")).strip())
+    if not m_start or not m_end:
+        return False
+    start = int(m_start.group(1)) * 60 + int(m_start.group(2))
+    end = int(m_end.group(1)) * 60 + int(m_end.group(2))
+    if start == end:
+        return False
+    ts = now or dt.datetime.now()
+    current = ts.hour * 60 + ts.minute
+    if start < end:
+        return start <= current < end
+    return current >= start or current < end
+
+
+def display_project_name(project_name: str) -> str:
+    """Apply optional spoken pronunciation alias from shared config.json."""
+    shared = load_shared_notifier_config()
+    aliases = shared.get("projectAliases", {})
+    if isinstance(aliases, dict) and project_name:
+        norm_in = normalize_key(project_name)
+        for k, v in aliases.items():
+            if v and (k.lower() == project_name.lower() or normalize_key(k) == norm_in):
+                return str(v).strip()
+    return project_name
+
+
+def _select_backend_for_project(project_name: str, overrides: dict[str, Any]) -> AgentBackend:
+    """Pick per-project backend override from config.json, or fall back to DEFAULT_BACKEND."""
+    norm_name = normalize_key(project_name)
+    for key, val in overrides.items():
+        if isinstance(val, dict) and normalize_key(key) == norm_name:
+            override_backend = str(val.get("backend", "")).strip().lower()
+            if override_backend in BACKEND_CLASSES:
+                return get_backend(override_backend)
+    return get_backend(DEFAULT_BACKEND)
+
+
+def _list_all_projects(backend: AgentBackend | None = None) -> dict[str, str]:
+    overrides = load_bridge_projects()
+    active = backend or get_backend(DEFAULT_BACKEND)
+    mapping = active.list_projects(overrides)
+    # Also include any explicitly configured cross-backend entries so fuzzy matching sees them.
+    for name, val in overrides.items():
+        norm = normalize_key(name)
+        if not norm or norm in mapping:
+            continue
+        if isinstance(val, str) and val.strip():
+            mapping[norm] = val.strip()
+        elif isinstance(val, dict):
+            target = str(val.get("projectId") or val.get("path") or "").strip()
+            if target:
+                mapping[norm] = target
+    return mapping
+
+
+def _resolve_target(project_name: str, backend: AgentBackend, overrides: dict[str, Any]) -> str:
+    target = backend.resolve_project(project_name, overrides, default_target="")
+    if target:
+        return target
+    return DEFAULT_PROJECT_ID if backend.name == "antigravity" else ""
+
+
+def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 15.0) -> dict[str, Any]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", **headers}
+    req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = resp.read().decode("utf-8")
+        return json.loads(body) if body else {}
+
+
+def speak_via_voicemonkey(text: str, force: bool = False) -> bool:
+    """Send a TTS announcement via Voice Monkey, honoring shared pause & quietHours unless forced."""
+    clean_text = " ".join(text.strip().split())
+    if not clean_text:
+        return False
+
+    if not force:
+        shared = load_shared_notifier_config()
+        if shared.get("enabled") is False:
+            log.info("Skipping Voice Monkey announcement (notifier disabled in shared config.json).")
+            return False
+        if is_within_quiet_hours(shared.get("quietHours")):
+            log.info("Skipping Voice Monkey announcement (quietHours active).")
+            return False
+
+    if not VOICEMONKEY_TOKEN or not VOICEMONKEY_DEVICE:
+        log.warning("Voice Monkey not configured (missing VOICEMONKEY_TOKEN or VOICEMONKEY_DEVICE).")
+        return False
+
+    if VOICEMONKEY_API_VERSION == "v2":
+        url = VOICEMONKEY_URL or "https://api-v2.voicemonkey.io/announcement"
+        payload: dict[str, Any] = {
+            "token": VOICEMONKEY_TOKEN,
+            "device": VOICEMONKEY_DEVICE,
+            "text": clean_text,
+        }
+        headers: dict[str, str] = {}
+    else:
+        url = VOICEMONKEY_URL or "https://api-v3.voicemonkey.io/announce"
+        payload = {
+            "device": VOICEMONKEY_DEVICE,
+            "speech": clean_text,
+        }
+        headers = {"Authorization": f"Bearer {VOICEMONKEY_TOKEN}"}
+
+    try:
+        _http_post_json(url, payload, headers, timeout=15.0)
+        log.info("Voice Monkey announcement sent (%d chars).", len(clean_text))
+        return True
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        log.error("Voice Monkey HTTP %s: %s", exc.code, body[:300])
+        return False
+    except Exception as exc:
+        log.error("Voice Monkey request failed: %s", exc)
+        return False
+
+
+def build_alexa_response(
+    speech: str,
+    end_session: bool = True,
+    card_title: str = "Alexa Agent Bridge",
+    reprompt: str = "",
+    session_attributes: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    resp: dict[str, Any] = {
+        "outputSpeech": {"type": "PlainText", "text": speech},
+        "card": {"type": "Simple", "title": card_title, "content": speech},
+        "shouldEndSession": end_session,
+    }
+    if not end_session and reprompt:
+        resp["reprompt"] = {"outputSpeech": {"type": "PlainText", "text": reprompt}}
+    body: dict[str, Any] = {"version": "1.0", "response": resp}
+    if session_attributes is not None:
+        body["sessionAttributes"] = session_attributes
+    return body
+
+
+def _build_agent_prompt(
+    task: str,
+    project_name: str,
+    tag_id: str,
+    locale_data: dict[str, Any],
+    backend_name: str,
+) -> str:
+    """Append a concise spoken-summary instruction in the user's locale."""
+    summary_instr = str(locale_data.get("agent_summary_instruction", "")).strip()
+    if backend_name == "antigravity":
+        notify_url = f"http://127.0.0.1:{PORT}/notify"
+        secret_note = " Include header X-Notify-Secret from NOTIFY_SECRET env." if NOTIFY_SECRET else ""
+        return (
+            f"{task}\n\n"
+            f"[Origin: Alexa | Project: {project_name} | Tag: {tag_id}]\n"
+            f"{summary_instr} POST JSON to {notify_url}{secret_note} with body "
+            f'{{"conversationId": "{tag_id}", "project": "{project_name}", "text": "<summary>"}}.'
+        )
+    # CLI backends (dsh / claude / codex) return stdout directly.
+    return f"{task}\n\n{summary_instr}"
+
+
+def _announce_result(result_ok: bool, project_name: str, summary: str, locale_data: dict[str, Any], already_notified: bool) -> None:
+    if already_notified:
+        return
+    spoken_name = display_project_name(project_name)
+    if not result_ok:
+        speak_via_voicemonkey(t(locale_data, "offline", name=spoken_name))
+        return
+    if summary:
+        speak_via_voicemonkey(t(locale_data, "mission_done_summary", name=spoken_name, summary=summary))
+    else:
+        speak_via_voicemonkey(t(locale_data, "mission_done", name=spoken_name))
+
+
+def dispatch_task(project_name: str, task: str, locale_data: dict[str, Any]) -> None:
+    overrides = load_bridge_projects()
+    backend = _select_backend_for_project(project_name, overrides)
+    target = _resolve_target(project_name, backend, overrides)
+    tag_id = f"alexa-{int(time.time() * 1000)}"
+    prompt = _build_agent_prompt(task, project_name, tag_id, locale_data, backend.name)
+
+    result = backend.run_task(
+        project_name=project_name,
+        target=target,
+        task=task,
+        prompt=prompt,
+        tag_id=tag_id,
+        locale_data=locale_data,
+        is_notified=_is_notified,
+    )
+    if not result.ok:
+        log.error("[%s] Task failed for '%s': %s", backend.name, project_name, result.error)
+    _announce_result(result.ok, project_name, result.summary, locale_data, result.already_notified)
+
+
+def dispatch_create_project(project_name: str, task: str, locale_data: dict[str, Any]) -> None:
+    created_path: Path | None = None
+    try:
+        created_path = create_project_folder(PROJECTS_BASE_DIR, project_name)
+    except Exception as exc:
+        log.error("Failed to create folder for '%s': %s", project_name, exc)
+        speak_via_voicemonkey(t(locale_data, "folder_error", name=display_project_name(project_name)))
+        return
+
+    overrides = load_bridge_projects()
+    backend = _select_backend_for_project(project_name, overrides)
+    tag_id = f"alexa-{int(time.time() * 1000)}"
+    default_task = str(locale_data.get("default_create_task", "Initialize the basic project structure."))
+    folder_note = (
+        f"Project directory created at: {created_path}\n"
+        if created_path
+        else "PROJECTS_BASE_DIR is not configured; suggest where to save files.\n"
+    )
+    full_task = f"New project: {project_name}\n{folder_note}Initial task: {task or default_task}"
+    prompt = _build_agent_prompt(full_task, project_name, tag_id, locale_data, backend.name)
+
+    target = str(created_path) if created_path and backend.name != "antigravity" else ""
+    result = backend.run_task(
+        project_name=project_name,
+        target=target,
+        task=task or default_task,
+        prompt=prompt,
+        tag_id=tag_id,
+        locale_data=locale_data,
+        is_notified=_is_notified,
+    )
+    if not result.ok:
+        log.error("[%s] Create project failed for '%s': %s", backend.name, project_name, result.error)
+    _announce_result(result.ok, project_name, result.summary, locale_data, result.already_notified)
+
+
+class BridgeHandler(BaseHTTPRequestHandler):
+    server_version = "AlexaAgentBridge/1.0"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        log.info("%s - %s", self.client_address[0], fmt % args)
+
+    def _send_json(self, status: int, body: dict[str, Any]) -> None:
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0:
+            return {}
+        if length > 1024 * 1024:
+            raise ValueError("Payload too large")
+        raw = self.rfile.read(length).decode("utf-8")
+        data = json.loads(raw) if raw else {}
+        if not isinstance(data, dict):
+            raise ValueError("Expected JSON object")
+        return data
+
+    def _is_loopback(self) -> bool:
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
+    def _authorized_notify(self) -> bool:
+        if NOTIFY_SECRET:
+            return hmac.compare_digest(self.headers.get("X-Notify-Secret", ""), NOTIFY_SECRET)
+        return self._is_loopback()
+
+    def _authorized_alexa(self, data: dict[str, Any]) -> bool:
+        if not ALEXA_SKILL_ID:
+            return True
+        app_id = (
+            data.get("session", {}).get("application", {}).get("applicationId")
+            or data.get("context", {}).get("System", {}).get("application", {}).get("applicationId")
+            or ""
+        )
+        return hmac.compare_digest(str(app_id), ALEXA_SKILL_ID)
+
+    def do_GET(self) -> None:
+        if self.path == "/health":
+            active = get_backend(DEFAULT_BACKEND)
+            projects = _list_all_projects(active)
+            shared = load_shared_notifier_config()
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "backend": active.health_info(),
+                    "supported_backends": sorted(BACKEND_CLASSES.keys()),
+                    "locale_default": BRIDGE_LOCALE,
+                    "supported_locales": sorted(SUPPORTED_ALEXA_LOCALES.keys()),
+                    "voicemonkey_configured": bool(VOICEMONKEY_TOKEN and VOICEMONKEY_DEVICE),
+                    "voicemonkey_api_version": VOICEMONKEY_API_VERSION,
+                    "notifier_enabled": shared.get("enabled", True),
+                    "projects_mapped": sorted(projects.keys()),
+                    "projects_base_dir_configured": bool(PROJECTS_BASE_DIR),
+                },
+            )
+            return
+        self._send_json(404, {"error": "Not found"})
+
+    def do_POST(self) -> None:
+        try:
+            data = self._read_json()
+        except Exception as exc:
+            self._send_json(400, {"error": f"Invalid JSON: {exc}"})
+            return
+
+        if self.path == "/alexa":
+            self._handle_alexa(data)
+            return
+        if self.path == "/notify":
+            self._handle_notify(data)
+            return
+        if self.path == "/test-voice":
+            self._handle_test_voice(data)
+            return
+        self._send_json(404, {"error": "Not found"})
+
+    def _start_task(self, project_name: str, task_text: str, locale_data: dict[str, Any]) -> None:
+        threading.Thread(
+            target=dispatch_task,
+            args=(project_name, task_text, locale_data),
+            daemon=True,
+        ).start()
+
+    def _start_create(self, project_name: str, task_text: str, locale_data: dict[str, Any]) -> None:
+        threading.Thread(
+            target=dispatch_create_project,
+            args=(project_name, task_text, locale_data),
+            daemon=True,
+        ).start()
+
+    def _handle_alexa(self, data: dict[str, Any]) -> None:
+        if not self._authorized_alexa(data):
+            log.warning("Rejected Alexa request with invalid applicationId.")
+            self._send_json(403, {"error": "Forbidden"})
+            return
+
+        req = data.get("request", {}) or {}
+        req_type = str(req.get("type", ""))
+        locale_code, loc = load_locale(req.get("locale"), BRIDGE_LOCALE)
+        intent = req.get("intent", {}) if isinstance(req.get("intent"), dict) else {}
+        intent_name = str(intent.get("name", ""))
+        card_title = str(loc.get("card_title", "Alexa Agent Bridge"))
+        log.info("Alexa request: locale=%s type=%s intent=%s", locale_code, req_type, intent_name or "(none)")
+
+        if req_type == "LaunchRequest":
+            self._send_json(
+                200,
+                build_alexa_response(
+                    t(loc, "ask_protocol"),
+                    end_session=False,
+                    card_title=card_title,
+                    reprompt=t(loc, "ask_protocol"),
+                    session_attributes={"stage": "awaiting_project"},
+                ),
+            )
+            return
+
+        if req_type == "SessionEndedRequest":
+            log.info("SessionEndedRequest reason=%s error=%s", req.get("reason", "UNKNOWN"), req.get("error") or "(none)")
+            self._send_json(200, build_alexa_response("", end_session=True, card_title=card_title))
+            return
+
+        if req_type != "IntentRequest":
+            self._send_json(200, build_alexa_response(t(loc, "repeat"), end_session=True, card_title=card_title))
+            return
+
+        slots = intent.get("slots", {}) or {}
+        session_attrs = data.get("session", {}).get("attributes", {}) or {}
+        pending_create = session_attrs.get("pendingCreate")
+        stage = str(session_attrs.get("stage", "")).strip()
+        selected_project = str(session_attrs.get("selectedProject", "")).strip()
+
+        overrides = load_bridge_projects()
+        active_backend = get_backend(DEFAULT_BACKEND)
+        projects_map = _list_all_projects(active_backend)
+
+        if intent_name == "SelectProtocolIntent":
+            spoken_proj = str((slots.get("project", {}) or {}).get("value", "") or "").strip()
+            # Alexa often routes the free-form order into SelectProtocolIntent during stage="awaiting_order".
+            if stage == "awaiting_order" and selected_project:
+                if not spoken_proj:
+                    self._send_json(
+                        200,
+                        build_alexa_response(
+                            t(loc, "repeat"),
+                            end_session=False,
+                            card_title=card_title,
+                            reprompt=t(loc, "ask_order"),
+                            session_attributes=session_attrs,
+                        ),
+                    )
+                    return
+                log.info("Alexa 2-step order (SelectProtocolIntent) -> project='%s' task='%s'", selected_project, spoken_proj)
+                self._start_task(selected_project, spoken_proj, loc)
+                self._send_json(
+                    200,
+                    build_alexa_response(
+                        t(loc, "starting", name=display_project_name(selected_project)),
+                        end_session=True,
+                        card_title=card_title,
+                    ),
+                )
+                return
+
+            if not spoken_proj:
+                self._send_json(
+                    200,
+                    build_alexa_response(
+                        t(loc, "repeat"),
+                        end_session=False,
+                        card_title=card_title,
+                        reprompt=t(loc, "ask_protocol"),
+                        session_attributes={"stage": "awaiting_project"},
+                    ),
+                )
+                return
+
+            matched = _match_project_alias(spoken_proj, projects_map, cutoff=0.62)
+            if not matched:
+                log.info("Unknown protocol spoken -> '%s'", spoken_proj)
+                self._send_json(
+                    200,
+                    build_alexa_response(
+                        t(loc, "unknown_protocol_create"),
+                        end_session=False,
+                        card_title=card_title,
+                        reprompt=t(loc, "unknown_protocol_create"),
+                        session_attributes={"pendingCreate": {"name": spoken_proj, "task": ""}},
+                    ),
+                )
+                return
+
+            log.info("Alexa selected protocol -> '%s' (matched='%s')", spoken_proj, matched)
+            self._send_json(
+                200,
+                build_alexa_response(
+                    t(loc, "ask_order"),
+                    end_session=False,
+                    card_title=card_title,
+                    reprompt=t(loc, "ask_order"),
+                    session_attributes={"stage": "awaiting_order", "selectedProject": matched},
+                ),
+            )
+            return
+
+        if intent_name == "AMAZON.YesIntent" and isinstance(pending_create, dict):
+            new_name = str(pending_create.get("name", "")).strip()
+            new_task = str(pending_create.get("task", "")).strip()
+            if new_name:
+                self._start_create(new_name, new_task, loc)
+                self._send_json(
+                    200,
+                    build_alexa_response(
+                        t(loc, "creating", name=display_project_name(new_name)),
+                        end_session=True,
+                        card_title=card_title,
+                    ),
+                )
+                return
+
+        if (intent_name == "AMAZON.NoIntent" and isinstance(pending_create, dict)) or intent_name in (
+            "AMAZON.StopIntent",
+            "AMAZON.CancelIntent",
+        ):
+            self._send_json(200, build_alexa_response(t(loc, "goodbye"), end_session=True, card_title=card_title))
+            return
+
+        if intent_name == "AMAZON.HelpIntent":
+            self._send_json(200, build_alexa_response(t(loc, "help"), end_session=False, card_title=card_title))
+            return
+
+        command_slot = str((slots.get("command", {}) or {}).get("value", "") or "")
+        project_slot = str((slots.get("project", {}) or {}).get("value", "") or "")
+        task_slot = str((slots.get("task", {}) or {}).get("value", "") or "")
+        raw_command = (task_slot or command_slot).strip()
+
+        if not raw_command:
+            self._send_json(
+                200,
+                build_alexa_response(t(loc, "repeat"), end_session=False, card_title=card_title),
+            )
+            return
+
+        is_create = intent_name == "CreateProjectIntent"
+        create_body = raw_command
+        if not is_create:
+            remainder = match_create_prefix(raw_command, loc)
+            if remainder is not None:
+                is_create = True
+                create_body = remainder
+
+        if is_create:
+            new_name, new_task = parse_create_command(create_body, loc)
+            if not new_name:
+                self._send_json(
+                    200,
+                    build_alexa_response(t(loc, "repeat"), end_session=False, card_title=card_title),
+                )
+                return
+            log.info("Alexa create-project -> name='%s' task='%s'", new_name, new_task)
+            self._start_create(new_name, new_task, loc)
+            self._send_json(
+                200,
+                build_alexa_response(
+                    t(loc, "creating", name=display_project_name(new_name)),
+                    end_session=True,
+                    card_title=card_title,
+                ),
+            )
+            return
+
+        if stage == "awaiting_order" and selected_project:
+            project_name = selected_project
+            task_text = raw_command
+            log.info("Alexa 2-step order -> project='%s' task='%s'", project_name, task_text)
+        elif stage == "awaiting_project":
+            matched = _match_project_alias(raw_command, projects_map, cutoff=0.62)
+            if matched:
+                self._send_json(
+                    200,
+                    build_alexa_response(
+                        t(loc, "ask_order"),
+                        end_session=False,
+                        card_title=card_title,
+                        reprompt=t(loc, "ask_order"),
+                        session_attributes={"stage": "awaiting_order", "selectedProject": matched},
+                    ),
+                )
+                return
+            project_name, task_text = parse_command(
+                raw_command, list(projects_map.keys()), loc, DEFAULT_PROJECT_NAME, project_slot
+            )
+            if not project_name:
+                self._send_json(
+                    200,
+                    build_alexa_response(
+                        t(loc, "unknown_protocol_create"),
+                        end_session=False,
+                        card_title=card_title,
+                        reprompt=t(loc, "unknown_protocol_create"),
+                        session_attributes={"pendingCreate": {"name": raw_command, "task": ""}},
+                    ),
+                )
+                return
+        else:
+            project_name, task_text = parse_command(
+                raw_command, list(projects_map.keys()), loc, DEFAULT_PROJECT_NAME, project_slot
+            )
+            if project_name and not task_text and _match_project_alias(project_name, projects_map, cutoff=0.78):
+                matched = _match_project_alias(project_name, projects_map, cutoff=0.78)
+                self._send_json(
+                    200,
+                    build_alexa_response(
+                        t(loc, "ask_order"),
+                        end_session=False,
+                        card_title=card_title,
+                        reprompt=t(loc, "ask_order"),
+                        session_attributes={"stage": "awaiting_order", "selectedProject": matched},
+                    ),
+                )
+                return
+
+        if project_name and projects_map:
+            matched = _match_project_alias(project_name, projects_map, cutoff=0.78)
+            if not matched and not DEFAULT_PROJECT_ID:
+                self._send_json(
+                    200,
+                    build_alexa_response(
+                        t(loc, "unknown_protocol_create"),
+                        end_session=False,
+                        card_title=card_title,
+                        reprompt=t(loc, "unknown_protocol_create"),
+                        session_attributes={"pendingCreate": {"name": project_name, "task": task_text}},
+                    ),
+                )
+                return
+            if matched:
+                project_name = matched
+
+        self._start_task(project_name, task_text, loc)
+        spoken = display_project_name(project_name) if project_name else ""
+        speech = t(loc, "starting", name=spoken) if spoken else t(loc, "starting_default")
+        self._send_json(200, build_alexa_response(speech, end_session=True, card_title=card_title))
+
+    def _handle_notify(self, data: dict[str, Any]) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        text = str(data.get("text", "")).strip()
+        conv_id = str(data.get("conversationId", "")).strip()
+        if not text:
+            self._send_json(400, {"error": "Missing 'text' field"})
+            return
+        _mark_notified(conv_id)
+        ok = speak_via_voicemonkey(text)
+        self._send_json(200 if ok else 502, {"ok": ok})
+
+    def _handle_test_voice(self, data: dict[str, Any]) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        _, loc = load_locale(data.get("locale"), BRIDGE_LOCALE)
+        text = str(data.get("text", "")).strip() or t(loc, "test_voice")
+        ok = speak_via_voicemonkey(text, force=True)
+        self._send_json(200 if ok else 502, {"ok": ok, "text": text})
+
+
+def _match_project_alias(raw_name: str, projects_map: dict[str, str], cutoff: float = 0.78) -> str:
+    key = normalize_key(raw_name)
+    if not key or not projects_map:
+        return ""
+    if key in projects_map:
+        return key
+    close = difflib.get_close_matches(key, projects_map.keys(), n=1, cutoff=cutoff)
+    if close:
+        log.info("Fuzzy matched project '%s' -> '%s'", raw_name, close[0])
+        return close[0]
+    return ""
+
+
+def main() -> None:
+    backend = get_backend(DEFAULT_BACKEND)
+    projects = _list_all_projects(backend)
+    server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
+    log.info("Alexa Agent Bridge listening on http://%s:%d (backend=%s, locale=%s)", HOST, PORT, backend.name, BRIDGE_LOCALE)
+    log.info("Discovered projects (%d): %s", len(projects), sorted(projects.keys())[:30])
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        log.info("Shutting down...")
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

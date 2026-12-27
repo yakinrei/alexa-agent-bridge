@@ -1,0 +1,126 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "protocol",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
+        },
+        {
+          "name": "SelectProtocolIntent",
+          "slots": [
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            }
+          ],
+          "samples": [
+            "{project}",
+            "protocol {project}",
+            "project {project}",
+            "proces {project}",
+            "open {project}",
+            "open protocol {project}",
+            "start {project}",
+            "start protocol {project}",
+            "in {project}"
+          ]
+        },
+        {
+          "name": "CreateProjectIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "maak {command}",
+            "maak protocol {command}",
+            "maak project {command}",
+            "aanmaken {command}",
+            "aanmaken protocol {command}",
+            "aanmaken project {command}",
+            "nieuw {command}",
+            "nieuw protocol {command}",
+            "nieuw project {command}"
+          ]
+        },
+        {
+          "name": "RunTaskIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "protocol {command}",
+            "in protocol {command}",
+            "project {command}",
+            "in project {command}",
+            "proces {command}",
+            "in proces {command}",
+            "voor {command}",
+            "voer {command}",
+            "uitvoeren {command}",
+            "doe {command}",
+            "doen {command}",
+            "controleer {command}",
+            "check {command}",
+            "zoek {command}",
+            "zoeken {command}",
+            "toon {command}",
+            "laat zien {command}",
+            "werk bij {command}",
+            "genereer {command}",
+            "vat samen {command}"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "PROJECT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "website"
+              }
+            },
+            {
+              "name": {
+                "value": "app"
+              }
+            },
+            {
+              "name": {
+                "value": "docs"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

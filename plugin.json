@@ -1,0 +1,21 @@
+{
+  "name": "alexa-agent-bridge",
+  "displayName": "Alexa Agent Bridge",
+  "version": "1.0.0",
+  "description": "Two-way voice bridge connecting Amazon Alexa (via Voice Monkey) to Antigravity, DeepSeek Harness (dsh), Claude Code, and OpenAI Codex CLI, with 13 Alexa locales and automatic completion announcements.",
+  "author": {
+    "name": "yakinrei",
+    "url": "https://github.com/yakinrei"
+  },
+  "homepage": "https://github.com/yakinrei/alexa-agent-bridge",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yakinrei/alexa-agent-bridge"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Set up Alexa Agent Bridge with /alexa-setup",
+    "Check Alexa Protocol Notifier status and recent announcements",
+    "Send a test voice announcement to my Echo device"
+  ]
+}

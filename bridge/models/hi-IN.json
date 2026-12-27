@@ -1,0 +1,118 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "प्रोटोकॉल",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
+        },
+        {
+          "name": "SelectProtocolIntent",
+          "slots": [
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            }
+          ],
+          "samples": [
+            "{project}",
+            "प्रोटोकॉल {project}",
+            "प्रोजेक्ट {project}",
+            "प्रोसेस {project}",
+            "खोलो {project}",
+            "खोलो प्रोटोकॉल {project}",
+            "शुरू {project}",
+            "शुरू प्रोटोकॉल {project}",
+            "में {project}"
+          ]
+        },
+        {
+          "name": "CreateProjectIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "बनाओ {command}",
+            "बनाओ प्रोटोकॉल {command}",
+            "बनाओ प्रोजेक्ट {command}",
+            "नया {command}",
+            "नया प्रोटोकॉल {command}",
+            "नया प्रोजेक्ट {command}"
+          ]
+        },
+        {
+          "name": "RunTaskIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "प्रोटोकॉल {command}",
+            "में प्रोटोकॉल {command}",
+            "प्रोजेक्ट {command}",
+            "में प्रोजेक्ट {command}",
+            "प्रोसेस {command}",
+            "में प्रोसेस {command}",
+            "चेक {command}",
+            "जांच {command}",
+            "चलाओ {command}",
+            "करो {command}",
+            "देखो {command}",
+            "दिखाओ {command}",
+            "अपडेट {command}",
+            "बनाओ {command}",
+            "सारांश {command}"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "PROJECT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "website"
+              }
+            },
+            {
+              "name": {
+                "value": "app"
+              }
+            },
+            {
+              "name": {
+                "value": "docs"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

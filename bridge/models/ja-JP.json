@@ -1,0 +1,122 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "プロトコル",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
+        },
+        {
+          "name": "SelectProtocolIntent",
+          "slots": [
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            }
+          ],
+          "samples": [
+            "{project}",
+            "プロトコル{project}",
+            "プロジェクト{project}",
+            "プロセス{project}",
+            "開く{project}",
+            "開くプロトコル{project}",
+            "起動{project}",
+            "起動プロトコル{project}",
+            "開始{project}",
+            "開始プロトコル{project}",
+            "の{project}"
+          ]
+        },
+        {
+          "name": "CreateProjectIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "作成{command}",
+            "作成プロトコル{command}",
+            "作成プロジェクト{command}",
+            "新規{command}",
+            "新規プロトコル{command}",
+            "新規プロジェクト{command}",
+            "作って{command}",
+            "作ってプロトコル{command}",
+            "作ってプロジェクト{command}"
+          ]
+        },
+        {
+          "name": "RunTaskIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "プロトコル{command}",
+            "のプロトコル{command}",
+            "プロジェクト{command}",
+            "のプロジェクト{command}",
+            "プロセス{command}",
+            "のプロセス{command}",
+            "確認{command}",
+            "実行{command}",
+            "調べて{command}",
+            "チェック{command}",
+            "更新{command}",
+            "生成{command}",
+            "要約{command}",
+            "お願い{command}"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "PROJECT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "website"
+              }
+            },
+            {
+              "name": {
+                "value": "app"
+              }
+            },
+            {
+              "name": {
+                "value": "docs"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

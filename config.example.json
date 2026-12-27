@@ -1,0 +1,24 @@
+{
+  "enabled": true,
+  "triggerMode": "execution",
+  "speechTemplate": "Protocol {project} complete. {summary}",
+  "fallbackSummary": "Task completed.",
+  "minSummaryChars": 8,
+  "maxSummaryChars": 240,
+  "skipSubagents": true,
+  "skipSidecars": true,
+  "skipQuestionEndingsWithoutExecution": true,
+  "skipBridgeConversations": true,
+  "notifyOnError": false,
+  "voicemonkeyEnvPath": "./bridge/.env",
+  "bridgeNotifyUrl": "http://127.0.0.1:8787/notify",
+  "voice": "",
+  "language": "",
+  "chime": "",
+  "quietHours": {
+    "enabled": false,
+    "start": "23:00",
+    "end": "07:00"
+  },
+  "projectAliases": {}
+}

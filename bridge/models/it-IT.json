@@ -1,0 +1,133 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "protocollo",
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
+        },
+        {
+          "name": "SelectProtocolIntent",
+          "slots": [
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            }
+          ],
+          "samples": [
+            "{project}",
+            "protocollo {project}",
+            "progetto {project}",
+            "processo {project}",
+            "apri {project}",
+            "apri protocollo {project}",
+            "avvia {project}",
+            "avvia protocollo {project}",
+            "inizia {project}",
+            "inizia protocollo {project}",
+            "nel {project}"
+          ]
+        },
+        {
+          "name": "CreateProjectIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "crea {command}",
+            "crea protocollo {command}",
+            "crea progetto {command}",
+            "creare {command}",
+            "creare protocollo {command}",
+            "creare progetto {command}",
+            "nuovo {command}",
+            "nuovo protocollo {command}",
+            "nuovo progetto {command}"
+          ]
+        },
+        {
+          "name": "RunTaskIntent",
+          "slots": [
+            {
+              "name": "command",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "protocollo {command}",
+            "nel protocollo {command}",
+            "progetto {command}",
+            "nel progetto {command}",
+            "processo {command}",
+            "nel processo {command}",
+            "per {command}",
+            "esegui {command}",
+            "eseguire {command}",
+            "fai {command}",
+            "fare {command}",
+            "verifica {command}",
+            "verificare {command}",
+            "controlla {command}",
+            "controllare {command}",
+            "cerca {command}",
+            "cercare {command}",
+            "mostra {command}",
+            "mostrare {command}",
+            "aggiorna {command}",
+            "aggiornare {command}",
+            "genera {command}",
+            "generare {command}",
+            "riassumi {command}",
+            "riassumere {command}"
+          ]
+        }
+      ],
+      "types": [
+        {
+          "name": "PROJECT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "website"
+              }
+            },
+            {
+              "name": {
+                "value": "app"
+              }
+            },
+            {
+              "name": {
+                "value": "docs"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

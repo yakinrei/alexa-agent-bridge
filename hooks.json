@@ -1,0 +1,11 @@
+{
+  "alexa-agent-bridge": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "cmd /c node --use-system-ca \"%USERPROFILE%\\.gemini\\config\\plugins\\alexa-agent-bridge\\scripts\\stop-alexa-hook.js\"",
+        "timeout": 15
+      }
+    ]
+  }
+}
