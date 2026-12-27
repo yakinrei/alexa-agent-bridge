@@ -32,11 +32,14 @@ from backends import BACKEND_CLASSES, get_backend
 from backends.base import AgentBackend, create_project_folder
 from i18n import (
     SUPPORTED_ALEXA_LOCALES,
+    extract_agent_override,
+    get_agent_display_name,
     load_locale,
     match_create_prefix,
     normalize_key,
     parse_command,
     parse_create_command,
+    resolve_agent_alias,
     t,
 )
 
@@ -172,8 +175,15 @@ def display_project_name(project_name: str) -> str:
     return project_name
 
 
-def _select_backend_for_project(project_name: str, overrides: dict[str, Any]) -> AgentBackend:
-    """Pick per-project backend override from config.json, or fall back to DEFAULT_BACKEND."""
+def _select_backend_for_project(
+    project_name: str,
+    overrides: dict[str, Any],
+    backend_override: str = "",
+) -> AgentBackend:
+    """Pick explicit voice override -> per-project config.json override -> DEFAULT_BACKEND."""
+    explicit = (backend_override or "").strip().lower()
+    if explicit in BACKEND_CLASSES:
+        return get_backend(explicit)
     norm_name = normalize_key(project_name)
     for key, val in overrides.items():
         if isinstance(val, dict) and normalize_key(key) == norm_name:
@@ -187,6 +197,13 @@ def _list_all_projects(backend: AgentBackend | None = None) -> dict[str, str]:
     overrides = load_bridge_projects()
     active = backend or get_backend(DEFAULT_BACKEND)
     mapping = active.list_projects(overrides)
+    # Also include projects from Antigravity/folder discovery for explicit voice switching
+    # (e.g., saying "delta arena" when default backend is antigravity, or vice-versa).
+    if PROJECTS_BASE_DIR and active.name == "antigravity":
+        from backends.base import discover_folders
+
+        for norm, folder in discover_folders(PROJECTS_BASE_DIR).items():
+            mapping.setdefault(norm, folder)
     # Also include any explicitly configured cross-backend entries so fuzzy matching sees them.
     for name, val in overrides.items():
         norm = normalize_key(name)
@@ -307,17 +324,36 @@ def _build_agent_prompt(
     return f"{task}\n\n{summary_instr}"
 
 
-def _announce_result(result_ok: bool, project_name: str, summary: str, locale_data: dict[str, Any], already_notified: bool) -> None:
+def _announce_result(
+    result_ok: bool,
+    project_name: str,
+    summary: str,
+    locale_data: dict[str, Any],
+    already_notified: bool,
+    backend_id: str = "",
+) -> None:
     if already_notified:
         return
     spoken_name = display_project_name(project_name)
+    agent_label = get_agent_display_name(backend_id, locale_data) if backend_id else ""
     if not result_ok:
-        speak_via_voicemonkey(t(locale_data, "offline", name=spoken_name))
+        if agent_label and locale_data.get("speech", {}).get("offline_agent"):
+            speak_via_voicemonkey(t(locale_data, "offline_agent", name=spoken_name, agent=agent_label))
+        else:
+            speak_via_voicemonkey(t(locale_data, "offline", name=spoken_name))
         return
     if summary:
-        speak_via_voicemonkey(t(locale_data, "mission_done_summary", name=spoken_name, summary=summary))
+        if agent_label and locale_data.get("speech", {}).get("mission_done_agent_summary"):
+            speak_via_voicemonkey(
+                t(locale_data, "mission_done_agent_summary", name=spoken_name, agent=agent_label, summary=summary)
+            )
+        else:
+            speak_via_voicemonkey(t(locale_data, "mission_done_summary", name=spoken_name, summary=summary))
     else:
-        speak_via_voicemonkey(t(locale_data, "mission_done", name=spoken_name))
+        if agent_label and locale_data.get("speech", {}).get("mission_done_agent"):
+            speak_via_voicemonkey(t(locale_data, "mission_done_agent", name=spoken_name, agent=agent_label))
+        else:
+            speak_via_voicemonkey(t(locale_data, "mission_done", name=spoken_name))
 
 
 def _refresh_env_once() -> None:
@@ -332,14 +368,17 @@ def _run_with_one_shot_heal(
     tag_id: str,
     is_create: bool = False,
     created_path: Path | None = None,
-) -> tuple[bool, str, bool]:
+    backend_override: str = "",
+) -> tuple[bool, str, bool, str]:
     """Run a task; on error, reload env/projects once and retry the same command exactly once."""
     max_attempts = 2 if AUTO_HEAL_ON_ERROR else 1
     last_result = None
+    last_backend_name = backend_override or DEFAULT_BACKEND
 
     for attempt in range(1, max_attempts + 1):
         overrides = load_bridge_projects()
-        backend = _select_backend_for_project(project_name, overrides)
+        backend = _select_backend_for_project(project_name, overrides, backend_override=backend_override)
+        last_backend_name = backend.name
         if is_create:
             default_task = str(locale_data.get("default_create_task", "Initialize the basic project structure."))
             folder_note = (
@@ -368,7 +407,7 @@ def _run_with_one_shot_heal(
         if last_result.ok or last_result.already_notified:
             if attempt > 1:
                 log.info("[AUTO-HEAL] Retry succeeded for '%s' (backend=%s).", project_name, backend.name)
-            return last_result.ok, last_result.summary, last_result.already_notified
+            return last_result.ok, last_result.summary, last_result.already_notified, backend.name
 
         log.error(
             "[%s] %s failed (attempt %d/%d) for '%s': %s",
@@ -384,22 +423,40 @@ def _run_with_one_shot_heal(
             _refresh_env_once()
 
     assert last_result is not None
-    return False, last_result.summary, last_result.already_notified
+    return False, last_result.summary, last_result.already_notified, last_backend_name
 
 
-def dispatch_task(project_name: str, task: str, locale_data: dict[str, Any]) -> None:
+def dispatch_task(
+    project_name: str,
+    task: str,
+    locale_data: dict[str, Any],
+    backend_override: str = "",
+) -> None:
     tag_id = f"alexa-{int(time.time() * 1000)}"
-    ok, summary, already_notified = _run_with_one_shot_heal(
+    ok, summary, already_notified, used_backend = _run_with_one_shot_heal(
         project_name=project_name,
         task=task,
         locale_data=locale_data,
         tag_id=tag_id,
         is_create=False,
+        backend_override=backend_override,
     )
-    _announce_result(ok, project_name, summary, locale_data, already_notified)
+    _announce_result(
+        ok,
+        project_name,
+        summary,
+        locale_data,
+        already_notified,
+        backend_id=used_backend if backend_override else "",
+    )
 
 
-def dispatch_create_project(project_name: str, task: str, locale_data: dict[str, Any]) -> None:
+def dispatch_create_project(
+    project_name: str,
+    task: str,
+    locale_data: dict[str, Any],
+    backend_override: str = "",
+) -> None:
     created_path: Path | None = None
     try:
         created_path = create_project_folder(PROJECTS_BASE_DIR, project_name)
@@ -409,15 +466,23 @@ def dispatch_create_project(project_name: str, task: str, locale_data: dict[str,
         return
 
     tag_id = f"alexa-{int(time.time() * 1000)}"
-    ok, summary, already_notified = _run_with_one_shot_heal(
+    ok, summary, already_notified, used_backend = _run_with_one_shot_heal(
         project_name=project_name,
         task=task,
         locale_data=locale_data,
         tag_id=tag_id,
         is_create=True,
         created_path=created_path,
+        backend_override=backend_override,
     )
-    _announce_result(ok, project_name, summary, locale_data, already_notified)
+    _announce_result(
+        ok,
+        project_name,
+        summary,
+        locale_data,
+        already_notified,
+        backend_id=used_backend if backend_override else "",
+    )
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
@@ -506,19 +571,41 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": "Not found"})
 
-    def _start_task(self, project_name: str, task_text: str, locale_data: dict[str, Any]) -> None:
+    def _start_task(
+        self,
+        project_name: str,
+        task_text: str,
+        locale_data: dict[str, Any],
+        backend_override: str = "",
+    ) -> None:
         threading.Thread(
             target=dispatch_task,
-            args=(project_name, task_text, locale_data),
+            args=(project_name, task_text, locale_data, backend_override),
             daemon=True,
         ).start()
 
-    def _start_create(self, project_name: str, task_text: str, locale_data: dict[str, Any]) -> None:
+    def _start_create(
+        self,
+        project_name: str,
+        task_text: str,
+        locale_data: dict[str, Any],
+        backend_override: str = "",
+    ) -> None:
         threading.Thread(
             target=dispatch_create_project,
-            args=(project_name, task_text, locale_data),
+            args=(project_name, task_text, locale_data, backend_override),
             daemon=True,
         ).start()
+
+    def _starting_speech(self, project_name: str, loc: dict[str, Any], backend_override: str) -> str:
+        spoken = display_project_name(project_name) if project_name else ""
+        if backend_override:
+            agent_label = get_agent_display_name(backend_override, loc)
+            if spoken and loc.get("speech", {}).get("starting_agent"):
+                return t(loc, "starting_agent", name=spoken, agent=agent_label)
+            if not spoken and loc.get("speech", {}).get("starting_default_agent"):
+                return t(loc, "starting_default_agent", agent=agent_label)
+        return t(loc, "starting", name=spoken) if spoken else t(loc, "starting_default")
 
     def _handle_alexa(self, data: dict[str, Any]) -> None:
         if not self._authorized_alexa(data):
@@ -561,16 +648,23 @@ class BridgeHandler(BaseHTTPRequestHandler):
         pending_create = session_attrs.get("pendingCreate")
         stage = str(session_attrs.get("stage", "")).strip()
         selected_project = str(session_attrs.get("selectedProject", "")).strip()
+        selected_backend = str(session_attrs.get("selectedBackend", "")).strip().lower()
 
         overrides = load_bridge_projects()
-        active_backend = get_backend(DEFAULT_BACKEND)
+        active_backend = get_backend(selected_backend or DEFAULT_BACKEND)
         projects_map = _list_all_projects(active_backend)
 
         if intent_name == "SelectProtocolIntent":
-            spoken_proj = str((slots.get("project", {}) or {}).get("value", "") or "").strip()
+            spoken_agent = str((slots.get("agent", {}) or {}).get("value", "") or "").strip()
+            slot_backend = resolve_agent_alias(spoken_agent, loc) if spoken_agent else ""
+            spoken_proj_raw = str((slots.get("project", {}) or {}).get("value", "") or "").strip()
+
             # Alexa often routes the free-form order into SelectProtocolIntent during stage="awaiting_order".
             if stage == "awaiting_order" and selected_project:
-                if not spoken_proj:
+                order_backend, cleaned_order = extract_agent_override(spoken_proj_raw, loc)
+                eff_backend = slot_backend or order_backend or selected_backend
+                final_order = cleaned_order if order_backend else spoken_proj_raw
+                if not final_order.strip():
                     self._send_json(
                         200,
                         build_alexa_response(
@@ -582,17 +676,27 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         ),
                     )
                     return
-                log.info("Alexa 2-step order (SelectProtocolIntent) -> project='%s' task='%s'", selected_project, spoken_proj)
-                self._start_task(selected_project, spoken_proj, loc)
+                log.info(
+                    "Alexa 2-step order (SelectProtocolIntent) -> backend='%s' project='%s' task='%s'",
+                    eff_backend or DEFAULT_BACKEND,
+                    selected_project,
+                    final_order,
+                )
+                self._start_task(selected_project, final_order.strip(), loc, backend_override=eff_backend)
                 self._send_json(
                     200,
                     build_alexa_response(
-                        t(loc, "starting", name=display_project_name(selected_project)),
+                        self._starting_speech(selected_project, loc, eff_backend),
                         end_session=True,
                         card_title=card_title,
                     ),
                 )
                 return
+
+            extracted_backend, spoken_proj = extract_agent_override(spoken_proj_raw, loc)
+            chosen_backend = slot_backend or extracted_backend or ""
+            if chosen_backend:
+                projects_map = _list_all_projects(get_backend(chosen_backend))
 
             if not spoken_proj:
                 self._send_json(
@@ -602,14 +706,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         end_session=False,
                         card_title=card_title,
                         reprompt=t(loc, "ask_protocol"),
-                        session_attributes={"stage": "awaiting_project"},
+                        session_attributes={"stage": "awaiting_project", "selectedBackend": chosen_backend},
                     ),
                 )
                 return
 
             matched = _match_project_alias(spoken_proj, projects_map, cutoff=0.62)
             if not matched:
-                log.info("Unknown protocol spoken -> '%s'", spoken_proj)
+                log.info("Unknown protocol spoken -> '%s' (backend='%s')", spoken_proj, chosen_backend or DEFAULT_BACKEND)
                 self._send_json(
                     200,
                     build_alexa_response(
@@ -617,12 +721,19 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         end_session=False,
                         card_title=card_title,
                         reprompt=t(loc, "unknown_protocol_create"),
-                        session_attributes={"pendingCreate": {"name": spoken_proj, "task": ""}},
+                        session_attributes={
+                            "pendingCreate": {"name": spoken_proj, "task": "", "backend": chosen_backend}
+                        },
                     ),
                 )
                 return
 
-            log.info("Alexa selected protocol -> '%s' (matched='%s')", spoken_proj, matched)
+            log.info(
+                "Alexa selected protocol -> '%s' (matched='%s', backend='%s')",
+                spoken_proj,
+                matched,
+                chosen_backend or DEFAULT_BACKEND,
+            )
             self._send_json(
                 200,
                 build_alexa_response(
@@ -630,7 +741,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     end_session=False,
                     card_title=card_title,
                     reprompt=t(loc, "ask_order"),
-                    session_attributes={"stage": "awaiting_order", "selectedProject": matched},
+                    session_attributes={
+                        "stage": "awaiting_order",
+                        "selectedProject": matched,
+                        "selectedBackend": chosen_backend,
+                    },
                 ),
             )
             return
@@ -638,8 +753,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if intent_name == "AMAZON.YesIntent" and isinstance(pending_create, dict):
             new_name = str(pending_create.get("name", "")).strip()
             new_task = str(pending_create.get("task", "")).strip()
+            create_backend = str(pending_create.get("backend", "")).strip().lower()
             if new_name:
-                self._start_create(new_name, new_task, loc)
+                self._start_create(new_name, new_task, loc, backend_override=create_backend)
                 self._send_json(
                     200,
                     build_alexa_response(
@@ -682,15 +798,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 create_body = remainder
 
         if is_create:
-            new_name, new_task = parse_create_command(create_body, loc)
+            create_backend, cleaned_create = extract_agent_override(create_body, loc)
+            eff_create_backend = create_backend or selected_backend
+            new_name, new_task = parse_create_command(cleaned_create if create_backend else create_body, loc)
             if not new_name:
                 self._send_json(
                     200,
                     build_alexa_response(t(loc, "repeat"), end_session=False, card_title=card_title),
                 )
                 return
-            log.info("Alexa create-project -> name='%s' task='%s'", new_name, new_task)
-            self._start_create(new_name, new_task, loc)
+            log.info("Alexa create-project -> backend='%s' name='%s' task='%s'", eff_create_backend or DEFAULT_BACKEND, new_name, new_task)
+            self._start_create(new_name, new_task, loc, backend_override=eff_create_backend)
             self._send_json(
                 200,
                 build_alexa_response(
@@ -701,12 +819,21 @@ class BridgeHandler(BaseHTTPRequestHandler):
             )
             return
 
+        spoken_agent_slot = str((slots.get("agent", {}) or {}).get("value", "") or "").strip()
+        slot_backend = resolve_agent_alias(spoken_agent_slot, loc) if spoken_agent_slot else ""
+        extracted_backend, cleaned_command = extract_agent_override(raw_command, loc)
+        cmd_backend = slot_backend or extracted_backend
+        eff_backend = cmd_backend or selected_backend
+        effective_raw = cleaned_command if extracted_backend else raw_command
+        if eff_backend:
+            projects_map = _list_all_projects(get_backend(eff_backend))
+
         if stage == "awaiting_order" and selected_project:
             project_name = selected_project
-            task_text = raw_command
-            log.info("Alexa 2-step order -> project='%s' task='%s'", project_name, task_text)
+            task_text = effective_raw
+            log.info("Alexa 2-step order -> backend='%s' project='%s' task='%s'", eff_backend or DEFAULT_BACKEND, project_name, task_text)
         elif stage == "awaiting_project":
-            matched = _match_project_alias(raw_command, projects_map, cutoff=0.62)
+            matched = _match_project_alias(effective_raw, projects_map, cutoff=0.62)
             if matched:
                 self._send_json(
                     200,
@@ -715,12 +842,16 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         end_session=False,
                         card_title=card_title,
                         reprompt=t(loc, "ask_order"),
-                        session_attributes={"stage": "awaiting_order", "selectedProject": matched},
+                        session_attributes={
+                            "stage": "awaiting_order",
+                            "selectedProject": matched,
+                            "selectedBackend": eff_backend,
+                        },
                     ),
                 )
                 return
             project_name, task_text = parse_command(
-                raw_command, list(projects_map.keys()), loc, DEFAULT_PROJECT_NAME, project_slot
+                effective_raw, list(projects_map.keys()), loc, DEFAULT_PROJECT_NAME, project_slot
             )
             if not project_name:
                 self._send_json(
@@ -730,13 +861,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         end_session=False,
                         card_title=card_title,
                         reprompt=t(loc, "unknown_protocol_create"),
-                        session_attributes={"pendingCreate": {"name": raw_command, "task": ""}},
+                        session_attributes={
+                            "pendingCreate": {"name": effective_raw, "task": "", "backend": eff_backend}
+                        },
                     ),
                 )
                 return
         else:
             project_name, task_text = parse_command(
-                raw_command, list(projects_map.keys()), loc, DEFAULT_PROJECT_NAME, project_slot
+                effective_raw, list(projects_map.keys()), loc, DEFAULT_PROJECT_NAME, project_slot
             )
             if project_name and not task_text and _match_project_alias(project_name, projects_map, cutoff=0.78):
                 matched = _match_project_alias(project_name, projects_map, cutoff=0.78)
@@ -747,7 +880,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         end_session=False,
                         card_title=card_title,
                         reprompt=t(loc, "ask_order"),
-                        session_attributes={"stage": "awaiting_order", "selectedProject": matched},
+                        session_attributes={
+                            "stage": "awaiting_order",
+                            "selectedProject": matched,
+                            "selectedBackend": eff_backend,
+                        },
                     ),
                 )
                 return
@@ -762,16 +899,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         end_session=False,
                         card_title=card_title,
                         reprompt=t(loc, "unknown_protocol_create"),
-                        session_attributes={"pendingCreate": {"name": project_name, "task": task_text}},
+                        session_attributes={
+                            "pendingCreate": {"name": project_name, "task": task_text, "backend": eff_backend}
+                        },
                     ),
                 )
                 return
             if matched:
                 project_name = matched
 
-        self._start_task(project_name, task_text, loc)
-        spoken = display_project_name(project_name) if project_name else ""
-        speech = t(loc, "starting", name=spoken) if spoken else t(loc, "starting_default")
+        self._start_task(project_name, task_text, loc, backend_override=eff_backend)
+        speech = self._starting_speech(project_name, loc, eff_backend)
         self._send_json(200, build_alexa_response(speech, end_session=True, card_title=card_title))
 
     def _handle_notify(self, data: dict[str, Any]) -> None:

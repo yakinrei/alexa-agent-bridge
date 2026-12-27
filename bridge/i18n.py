@@ -28,6 +28,21 @@ SUPPORTED_ALEXA_LOCALES: dict[str, str] = {
     "hi-IN": "hi",
 }
 
+# Universal Greek-letter agent aliases (works across all 13 Alexa locales).
+DEFAULT_AGENT_ALIASES: dict[str, list[str]] = {
+    "antigravity": ["alfa", "alpha", "antigravity"],
+    "dsh": ["delta", "deepseek", "harness", "hardness", "dsh"],
+    "claude": ["gama", "gamma", "claude"],
+    "codex": ["omega", "ômega", "codex", "openai"],
+}
+
+DEFAULT_AGENT_DISPLAY_NAMES: dict[str, str] = {
+    "antigravity": "Alfa",
+    "dsh": "Delta",
+    "claude": "Gama",
+    "codex": "Ômega",
+}
+
 _LOCALE_CACHE: dict[str, dict[str, Any]] = {}
 
 
@@ -82,6 +97,116 @@ def t(locale_data: dict[str, Any], key: str, **kwargs: Any) -> str:
         return template.format(**kwargs)
     except Exception:
         return template
+
+
+def get_agent_aliases(locale_data: dict[str, Any]) -> dict[str, list[str]]:
+    """Return backend_id -> list of normalized spoken aliases (merges defaults + locale extras)."""
+    merged: dict[str, list[str]] = {k: list(v) for k, v in DEFAULT_AGENT_ALIASES.items()}
+    extra = locale_data.get("agent_aliases", {})
+    if isinstance(extra, dict):
+        for backend_id, vals in extra.items():
+            b_key = str(backend_id).strip().lower()
+            if isinstance(vals, list):
+                existing = merged.setdefault(b_key, [])
+                for v in vals:
+                    s = str(v).strip()
+                    if s and s.lower() not in {x.lower() for x in existing}:
+                        existing.append(s)
+    return merged
+
+
+def get_agent_display_name(backend_id: str, locale_data: dict[str, Any]) -> str:
+    """Return the spoken Greek-letter label for a backend in the active locale."""
+    b_key = (backend_id or "").strip().lower()
+    loc_names = locale_data.get("agent_display_names", {})
+    if isinstance(loc_names, dict) and b_key in loc_names and str(loc_names[b_key]).strip():
+        return str(loc_names[b_key]).strip()
+    return DEFAULT_AGENT_DISPLAY_NAMES.get(b_key, backend_id)
+
+
+def resolve_agent_alias(spoken: str, locale_data: dict[str, Any]) -> str:
+    """Resolve a spoken agent slot value (e.g. 'delta', 'alfa', 'gama', 'ômega') to a backend id."""
+    norm = normalize_key(spoken)
+    if not norm:
+        return ""
+    for backend_id, aliases in get_agent_aliases(locale_data).items():
+        for alias in aliases:
+            if normalize_key(alias) == norm:
+                return backend_id
+    return ""
+
+
+def extract_agent_override(text: str, locale_data: dict[str, Any]) -> tuple[str, str]:
+    """Detect an explicit agent keyword in an utterance.
+
+    Supports:
+    - Prefix before project/order: 'delta arena', 'alfa sites', 'gama, run tests'
+    - Suffix with preposition: 'arena no delta', 'arena in alpha', 'arena en delta'
+    - Prefix with preposition: 'no delta, verifique o status', 'in delta check deploy'
+    - Space-free scripts (Japanese): 'デルタサイト確認して'
+
+    Returns (backend_id_or_empty, cleaned_text_without_agent_keyword).
+    """
+    stripped = " ".join((text or "").strip().split())
+    if not stripped:
+        return "", ""
+
+    no_space = is_no_space_locale(locale_data)
+    preps = sorted({p.strip().lower() for p in locale_data.get("prepositions", []) if p.strip()}, key=len, reverse=True)
+
+    # Flatten (alias, backend_id) longest-first to avoid partial prefix hits.
+    pairs: list[tuple[str, str]] = []
+    for backend_id, aliases in get_agent_aliases(locale_data).items():
+        for alias in aliases:
+            if alias.strip():
+                pairs.append((alias.strip(), backend_id))
+    pairs.sort(key=lambda p: len(p[0]), reverse=True)
+
+    norm_full = normalize_key(stripped)
+
+    if no_space:
+        lowered = stripped.lower()
+        for alias, backend_id in pairs:
+            if lowered.startswith(alias.lower()):
+                rest = stripped[len(alias) :].lstrip(" 、。,.：:;-の")
+                return backend_id, rest
+        return "", stripped
+
+    # 1. Exact "<prep> <alias> <rest>" prefix (e.g. "no delta, verifique o status").
+    for prep in preps:
+        for alias, backend_id in pairs:
+            alias_norm = normalize_key(alias)
+            if not alias_norm:
+                continue
+            pattern = re.compile(
+                rf"^{re.escape(prep)}\s+{re.escape(alias)}(?:[\s,.:;\-]+(?P<rest>.+))?$",
+                re.IGNORECASE,
+            )
+            m = pattern.match(stripped)
+            if m:
+                return backend_id, (m.group("rest") or "").strip()
+
+    # 2. Trailing "<rest> <prep> <alias>" (e.g. "arena no delta").
+    for prep in preps:
+        for alias, backend_id in pairs:
+            pattern = re.compile(
+                rf"^(?P<rest>.+?)\s+{re.escape(prep)}\s+{re.escape(alias)}[\s,.:;!?]*$",
+                re.IGNORECASE,
+            )
+            m = pattern.match(stripped)
+            if m and m.group("rest").strip():
+                return backend_id, m.group("rest").strip()
+
+    # 3. Leading "<alias> <rest>" (e.g. "delta arena", "alfa, sites").
+    for alias, backend_id in pairs:
+        if norm_full == normalize_key(alias):
+            return backend_id, ""
+        pattern = re.compile(rf"^{re.escape(alias)}(?:[\s,.:;\-]+)(?P<rest>.+)$", re.IGNORECASE)
+        m = pattern.match(stripped)
+        if m and m.group("rest").strip():
+            return backend_id, m.group("rest").strip()
+
+    return "", stripped
 
 
 def is_no_space_locale(locale_data: dict[str, Any]) -> bool:

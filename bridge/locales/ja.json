@@ -17,6 +17,18 @@
     "お願い"
   ],
   "default_create_task": "プロジェクトの基本構成を初期化してください。",
+  "agent_aliases": {
+    "antigravity": ["アルファ"],
+    "dsh": ["デルタ"],
+    "claude": ["ガンマ"],
+    "codex": ["オメガ"]
+  },
+  "agent_display_names": {
+    "antigravity": "アルファ",
+    "dsh": "デルタ",
+    "claude": "ガンマ",
+    "codex": "オメガ"
+  },
   "agent_summary_instruction": "完了したら、Alexaで読み上げやすいようにマークダウンなしの短い日本語の要約（1〜3文）で回答してください。",
   "speech": {
     "ask_protocol": "どのプロトコルですか？",

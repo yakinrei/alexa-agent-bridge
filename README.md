@@ -21,6 +21,7 @@ Two-way voice bridge connecting **Amazon Alexa** (via **Voice Monkey v3**) to mu
 
 - **Natural 2-step & 1-shot voice flow:**
   - *"Alexa, open protocol"* → *"Which protocol?"* → *"`<project>`"* → *"What do you need?"* → *"`<order>`"* → *"Starting protocol `<project>`."*
+  - **Greek-letter agent switching** when multiple agents run side-by-side (say the prefix before the project or with a preposition, e.g. `"delta arena"`, `"arena on gamma"`): **Alpha** (`antigravity`), **Delta** (`dsh` / DeepSeek Harness), **Gamma** (`claude`), **Omega** (`codex`). Omitting it uses your default `BACKEND`.
   - Unknown projects ask *"Unknown protocol. Should I create it?"* — say *"yes"* to create the folder (if `PROJECTS_BASE_DIR` is set) and kick off the task.
 - **13 official Alexa locales** (9 base language files in `bridge/locales/`):
   `pt-BR`, `en-US`, `en-GB`, `es-ES`, `es-MX`, `es-US`, `fr-FR`, `fr-CA`, `de-DE`, `it-IT`, `nl-NL`, `ja-JP` (space-free prefix matching), and `hi-IN`.

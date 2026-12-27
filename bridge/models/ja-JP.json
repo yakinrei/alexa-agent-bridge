@@ -31,22 +31,34 @@
           "name": "SelectProtocolIntent",
           "slots": [
             {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            },
+            {
               "name": "project",
               "type": "PROJECT_NAME"
             }
           ],
           "samples": [
             "{project}",
+            "{agent}{project}",
             "プロトコル{project}",
+            "プロトコル{agent}{project}",
             "プロジェクト{project}",
+            "プロジェクト{agent}{project}",
             "プロセス{project}",
+            "プロセス{agent}{project}",
             "開く{project}",
+            "開く{agent}{project}",
             "開くプロトコル{project}",
             "起動{project}",
+            "起動{agent}{project}",
             "起動プロトコル{project}",
             "開始{project}",
+            "開始{agent}{project}",
             "開始プロトコル{project}",
-            "の{project}"
+            "の{project}",
+            "{project}の{agent}"
           ]
         },
         {
@@ -96,6 +108,54 @@
         }
       ],
       "types": [
+        {
+          "name": "AGENT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "alfa",
+                "synonyms": [
+                  "alpha",
+                  "antigravity",
+                  "アルファ"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "delta",
+                "synonyms": [
+                  "deepseek",
+                  "harness",
+                  "hardness",
+                  "dsh",
+                  "デルタ"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "gama",
+                "synonyms": [
+                  "gamma",
+                  "claude",
+                  "ガンマ"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "omega",
+                "synonyms": [
+                  "ômega",
+                  "codex",
+                  "openai",
+                  "オメガ"
+                ]
+              }
+            }
+          ]
+        },
         {
           "name": "PROJECT_NAME",
           "values": [

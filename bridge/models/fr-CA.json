@@ -31,22 +31,34 @@
           "name": "SelectProtocolIntent",
           "slots": [
             {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            },
+            {
               "name": "project",
               "type": "PROJECT_NAME"
             }
           ],
           "samples": [
             "{project}",
+            "{agent} {project}",
             "protocole {project}",
+            "protocole {agent} {project}",
             "projet {project}",
+            "projet {agent} {project}",
             "processus {project}",
+            "processus {agent} {project}",
             "ouvrir {project}",
+            "ouvrir {agent} {project}",
             "ouvrir protocole {project}",
             "démarrer {project}",
+            "démarrer {agent} {project}",
             "démarrer protocole {project}",
             "lancer {project}",
+            "lancer {agent} {project}",
             "lancer protocole {project}",
-            "dans {project}"
+            "dans {project}",
+            "{project} dans {agent}"
           ]
         },
         {
@@ -107,6 +119,50 @@
         }
       ],
       "types": [
+        {
+          "name": "AGENT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "alfa",
+                "synonyms": [
+                  "alpha",
+                  "antigravity"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "delta",
+                "synonyms": [
+                  "deepseek",
+                  "harness",
+                  "hardness",
+                  "dsh"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "gama",
+                "synonyms": [
+                  "gamma",
+                  "claude"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "omega",
+                "synonyms": [
+                  "ômega",
+                  "codex",
+                  "openai"
+                ]
+              }
+            }
+          ]
+        },
         {
           "name": "PROJECT_NAME",
           "values": [

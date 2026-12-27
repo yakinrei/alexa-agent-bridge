@@ -19,7 +19,7 @@ if str(BRIDGE_DIR) not in sys.path:
 import server
 from backends import get_backend
 from backends.base import TaskResult
-from i18n import SUPPORTED_ALEXA_LOCALES, load_locale, match_create_prefix, parse_command, t
+from i18n import SUPPORTED_ALEXA_LOCALES, extract_agent_override, load_locale, match_create_prefix, parse_command, t
 from speech import clean_markdown_for_speech, summarize_for_speech
 
 
@@ -58,6 +58,21 @@ class TestI18nAndParsing(unittest.TestCase):
         self.assertEqual(proj, "サイト")
         self.assertEqual(task, "確認して")
         self.assertEqual(match_create_prefix("作成プロジェクト新しいサイト", ja), "新しいサイト")
+
+    def test_greek_letter_agent_routing(self) -> None:
+        _, pt = load_locale("pt-BR")
+        self.assertEqual(extract_agent_override("alfa arena", pt), ("antigravity", "arena"))
+        self.assertEqual(extract_agent_override("delta arena", pt), ("dsh", "arena"))
+        self.assertEqual(extract_agent_override("gama arena", pt), ("claude", "arena"))
+        self.assertEqual(extract_agent_override("ômega arena", pt), ("codex", "arena"))
+        self.assertEqual(extract_agent_override("omega arena", pt), ("codex", "arena"))
+        self.assertEqual(extract_agent_override("arena no delta", pt), ("dsh", "arena"))
+        self.assertEqual(extract_agent_override("no gama, verifique o status", pt), ("claude", "verifique o status"))
+        self.assertEqual(extract_agent_override("arena", pt), ("", "arena"))
+
+        _, ja = load_locale("ja-JP")
+        self.assertEqual(extract_agent_override("デルタサイト", ja), ("dsh", "サイト"))
+        self.assertEqual(extract_agent_override("アルファアプリ", ja), ("antigravity", "アプリ"))
 
     def test_english_and_portuguese_parsing(self) -> None:
         _, en = load_locale("en-US")

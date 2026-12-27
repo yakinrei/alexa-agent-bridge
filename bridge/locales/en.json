@@ -29,20 +29,31 @@
   ],
   "default_create_task": "Initialize the basic project structure.",
   "agent_summary_instruction": "When finished, provide a short plain-English summary (1 to 3 sentences, no markdown, suitable for being read aloud by Alexa).",
+  "agent_display_names": {
+    "antigravity": "Alpha",
+    "dsh": "Delta",
+    "claude": "Gamma",
+    "codex": "Omega"
+  },
   "speech": {
     "ask_protocol": "Which protocol?",
     "ask_order": "What do you need?",
     "starting": "Starting protocol {name}.",
+    "starting_agent": "Starting protocol {name} on {agent}.",
     "starting_default": "Starting protocol.",
+    "starting_default_agent": "Starting protocol on {agent}.",
     "unknown_protocol_create": "Unknown protocol. Should I create it?",
     "creating": "Creating protocol {name}.",
     "repeat": "Communication failure, can you repeat?",
     "mission_done": "Mission complete on project {name}.",
+    "mission_done_agent": "Mission complete on {agent}, project {name}.",
     "mission_done_summary": "Mission complete on project {name}. {summary}.",
+    "mission_done_agent_summary": "Mission complete on {agent}, project {name}. {summary}.",
     "offline": "Failed to start protocol {name}. Agent offline.",
+    "offline_agent": "Failed to start protocol {name} on {agent}. Agent offline.",
     "folder_error": "Could not create the folder for project {name}.",
     "goodbye": "Protocol complete. Awaiting new orders.",
-    "help": "Say: project, the project name, and your order. Or create, name, and task.",
+    "help": "Say: project, the project name, and your order. Or say alpha, delta, gamma, or omega before the project.",
     "test_voice": "Voice test from Alexa Agent Bridge via Voice Monkey."
   }
 }

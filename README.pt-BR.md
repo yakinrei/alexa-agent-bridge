@@ -21,6 +21,7 @@ Ponte de voz bidirecional que conecta a **Amazon Alexa** (via **Voice Monkey v3*
 
 - **Fluxo de voz em 2 etapas ou em 1 frase:**
   - *"Eco, abrir protocolo"* → *"Qual o protocolo?"* → *"`<projeto>`"* → *"O que deseja?"* → *"`<ordem>`"* → *"Iniciando protocolo `<projeto>`."*
+  - **Troca de agente por letra grega** quando você usa vários agentes ao mesmo tempo (fale antes do projeto ou com preposição, ex.: `"delta arena"`, `"arena no gama"`): **Alfa** (`antigravity`), **Delta** (`dsh` / DeepSeek Harness), **Gama** (`claude`), **Ômega** (`codex`). Sem letra grega, usa o `BACKEND` padrão.
   - Projetos desconhecidos perguntam *"Protocolo desconhecido. Devo criá-lo?"* — diga *"sim"* para criar a pasta (se `PROJECTS_BASE_DIR` estiver definido) e iniciar a tarefa.
 - **13 locales oficiais da Alexa** (9 arquivos de idioma em `bridge/locales/`):
   `pt-BR`, `en-US`, `en-GB`, `es-ES`, `es-MX`, `es-US`, `fr-FR`, `fr-CA`, `de-DE`, `it-IT`, `nl-NL`, `ja-JP` (prefixo sem espaços) e `hi-IN`.

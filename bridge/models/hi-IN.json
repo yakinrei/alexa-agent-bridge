@@ -31,20 +31,31 @@
           "name": "SelectProtocolIntent",
           "slots": [
             {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            },
+            {
               "name": "project",
               "type": "PROJECT_NAME"
             }
           ],
           "samples": [
             "{project}",
+            "{agent} {project}",
             "प्रोटोकॉल {project}",
+            "प्रोटोकॉल {agent} {project}",
             "प्रोजेक्ट {project}",
+            "प्रोजेक्ट {agent} {project}",
             "प्रोसेस {project}",
+            "प्रोसेस {agent} {project}",
             "खोलो {project}",
+            "खोलो {agent} {project}",
             "खोलो प्रोटोकॉल {project}",
             "शुरू {project}",
+            "शुरू {agent} {project}",
             "शुरू प्रोटोकॉल {project}",
-            "में {project}"
+            "में {project}",
+            "{project} में {agent}"
           ]
         },
         {
@@ -92,6 +103,50 @@
         }
       ],
       "types": [
+        {
+          "name": "AGENT_NAME",
+          "values": [
+            {
+              "name": {
+                "value": "alfa",
+                "synonyms": [
+                  "alpha",
+                  "antigravity"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "delta",
+                "synonyms": [
+                  "deepseek",
+                  "harness",
+                  "hardness",
+                  "dsh"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "gama",
+                "synonyms": [
+                  "gamma",
+                  "claude"
+                ]
+              }
+            },
+            {
+              "name": {
+                "value": "omega",
+                "synonyms": [
+                  "ômega",
+                  "codex",
+                  "openai"
+                ]
+              }
+            }
+          ]
+        },
         {
           "name": "PROJECT_NAME",
           "values": [

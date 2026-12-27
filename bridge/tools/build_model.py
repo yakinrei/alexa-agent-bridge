@@ -19,7 +19,7 @@ BRIDGE_DIR = Path(__file__).resolve().parent.parent
 if str(BRIDGE_DIR) not in sys.path:
     sys.path.insert(0, str(BRIDGE_DIR))
 
-from i18n import SUPPORTED_ALEXA_LOCALES, is_no_space_locale, load_locale
+from i18n import SUPPORTED_ALEXA_LOCALES, get_agent_aliases, is_no_space_locale, load_locale
 
 MODELS_DIR = BRIDGE_DIR / "models"
 
@@ -40,6 +40,21 @@ def _build_project_values(projects: list[str]) -> list[dict[str, Any]]:
     return [{"name": {"value": name}} for name in names]
 
 
+def _build_agent_values(locale_data: dict[str, Any]) -> list[dict[str, Any]]:
+    alias_map = get_agent_aliases(locale_data)
+    values: list[dict[str, Any]] = []
+    for backend_id, aliases in alias_map.items():
+        uniq = _unique(aliases)
+        if not uniq:
+            continue
+        primary = uniq[0]
+        entry: dict[str, Any] = {"name": {"value": primary}}
+        if len(uniq) > 1:
+            entry["name"]["synonyms"] = uniq[1:]
+        values.append(entry)
+    return values
+
+
 def build_interaction_model(locale_code: str, projects: list[str] | None = None) -> dict[str, Any]:
     _, loc = load_locale(locale_code)
     invocation = str(loc["invocation"]).strip()
@@ -51,15 +66,21 @@ def build_interaction_model(locale_code: str, projects: list[str] | None = None)
     no_space = is_no_space_locale(loc)
     sep = "" if no_space else " "
 
-    select_samples = ["{project}"]
+    select_samples = [
+        "{project}",
+        f"{{agent}}{sep}{{project}}",
+    ]
     for c in carriers:
         select_samples.append(f"{c}{sep}{{project}}")
+        select_samples.append(f"{c}{sep}{{agent}}{sep}{{project}}")
     for v in select_verbs:
         select_samples.append(f"{v}{sep}{{project}}")
+        select_samples.append(f"{v}{sep}{{agent}}{sep}{{project}}")
         if carriers:
             select_samples.append(f"{v}{sep}{carriers[0]}{sep}{{project}}")
     for p in preps[:1]:
         select_samples.append(f"{p}{sep}{{project}}")
+        select_samples.append(f"{{project}}{sep}{p}{sep}{{agent}}")
 
     create_samples: list[str] = []
     for w in create_words:
@@ -89,7 +110,10 @@ def build_interaction_model(locale_code: str, projects: list[str] | None = None)
                     {"name": "AMAZON.NoIntent", "samples": []},
                     {
                         "name": "SelectProtocolIntent",
-                        "slots": [{"name": "project", "type": "PROJECT_NAME"}],
+                        "slots": [
+                            {"name": "agent", "type": "AGENT_NAME"},
+                            {"name": "project", "type": "PROJECT_NAME"},
+                        ],
                         "samples": _unique(select_samples),
                     },
                     {
@@ -105,9 +129,13 @@ def build_interaction_model(locale_code: str, projects: list[str] | None = None)
                 ],
                 "types": [
                     {
+                        "name": "AGENT_NAME",
+                        "values": _build_agent_values(loc),
+                    },
+                    {
                         "name": "PROJECT_NAME",
                         "values": _build_project_values(projects or []),
-                    }
+                    },
                 ],
             }
         }
