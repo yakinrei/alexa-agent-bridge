@@ -67,11 +67,16 @@ class TestI18nAndParsing(unittest.TestCase):
         self.assertEqual(extract_agent_override("ômega arena", pt), ("codex", "arena"))
         self.assertEqual(extract_agent_override("omega arena", pt), ("codex", "arena"))
         self.assertEqual(extract_agent_override("arena no delta", pt), ("dsh", "arena"))
+        self.assertEqual(extract_agent_override("arena delta", pt), ("dsh", "arena"))
+        self.assertEqual(extract_agent_override("arena alfa", pt), ("antigravity", "arena"))
+        self.assertEqual(extract_agent_override("arena gama", pt), ("claude", "arena"))
+        self.assertEqual(extract_agent_override("arena ômega", pt), ("codex", "arena"))
         self.assertEqual(extract_agent_override("no gama, verifique o status", pt), ("claude", "verifique o status"))
         self.assertEqual(extract_agent_override("arena", pt), ("", "arena"))
 
         _, ja = load_locale("ja-JP")
         self.assertEqual(extract_agent_override("デルタサイト", ja), ("dsh", "サイト"))
+        self.assertEqual(extract_agent_override("サイトデルタ", ja), ("dsh", "サイト"))
         self.assertEqual(extract_agent_override("アルファアプリ", ja), ("antigravity", "アプリ"))
 
     def test_english_and_portuguese_parsing(self) -> None:

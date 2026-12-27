@@ -69,13 +69,16 @@ def build_interaction_model(locale_code: str, projects: list[str] | None = None)
     select_samples = [
         "{project}",
         f"{{agent}}{sep}{{project}}",
+        f"{{project}}{sep}{{agent}}",
     ]
     for c in carriers:
         select_samples.append(f"{c}{sep}{{project}}")
         select_samples.append(f"{c}{sep}{{agent}}{sep}{{project}}")
+        select_samples.append(f"{c}{sep}{{project}}{sep}{{agent}}")
     for v in select_verbs:
         select_samples.append(f"{v}{sep}{{project}}")
         select_samples.append(f"{v}{sep}{{agent}}{sep}{{project}}")
+        select_samples.append(f"{v}{sep}{{project}}{sep}{{agent}}")
         if carriers:
             select_samples.append(f"{v}{sep}{carriers[0]}{sep}{{project}}")
     for p in preps[:1]:

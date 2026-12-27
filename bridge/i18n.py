@@ -170,6 +170,10 @@ def extract_agent_override(text: str, locale_data: dict[str, Any]) -> tuple[str,
             if lowered.startswith(alias.lower()):
                 rest = stripped[len(alias) :].lstrip(" 、。,.：:;-の")
                 return backend_id, rest
+            if lowered.endswith(alias.lower()):
+                rest = stripped[: len(stripped) - len(alias)].rstrip(" 、。,.：:;-の")
+                if rest:
+                    return backend_id, rest
         return "", stripped
 
     # 1. Exact "<prep> <alias> <rest>" prefix (e.g. "no delta, verifique o status").
@@ -202,6 +206,13 @@ def extract_agent_override(text: str, locale_data: dict[str, Any]) -> tuple[str,
         if norm_full == normalize_key(alias):
             return backend_id, ""
         pattern = re.compile(rf"^{re.escape(alias)}(?:[\s,.:;\-]+)(?P<rest>.+)$", re.IGNORECASE)
+        m = pattern.match(stripped)
+        if m and m.group("rest").strip():
+            return backend_id, m.group("rest").strip()
+
+    # 4. Bare trailing "<rest> <alias>" (e.g. "arena delta", "sites alfa").
+    for alias, backend_id in pairs:
+        pattern = re.compile(rf"^(?P<rest>.+?)(?:[\s,.:;\-]+){re.escape(alias)}[\s,.:;!?]*$", re.IGNORECASE)
         m = pattern.match(stripped)
         if m and m.group("rest").strip():
             return backend_id, m.group("rest").strip()
