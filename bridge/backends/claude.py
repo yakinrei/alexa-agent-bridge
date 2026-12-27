@@ -69,7 +69,12 @@ class ClaudeCodeBackend(AgentBackend):
         cwd = target if target and Path(target).is_dir() else (self.base_dir or None)
         log.info("[claude] Running in cwd=%s", cwd or "(default)")
         try:
-            rc, stdout, stderr = run_cli_command(cmd, cwd=cwd, timeout=self.timeout)
+            rc, stdout, stderr = run_cli_command(
+                cmd,
+                cwd=cwd,
+                timeout=self.timeout,
+                extra_env={"ALEXA_BRIDGE_ORIGIN": "1"},
+            )
         except subprocess.TimeoutExpired:
             return TaskResult(ok=False, error=f"claude timed out after {int(self.timeout)}s")
         except Exception as exc:
