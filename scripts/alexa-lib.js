@@ -594,6 +594,32 @@ function detectAlexaBridgeOrigin(entries) {
   return { fromBridge: false, bridgeProject: '', bridgeTagId: '' };
 }
 
+function isDirectNotifyCommand(toolName, args) {
+  if (String(toolName || '').trim() !== 'run_command') return false;
+  const cmdLine = args && typeof args === 'object'
+    ? String(args.CommandLine || args.commandLine || args.command || '')
+    : String(args || '');
+  if (!cmdLine.trim()) return false;
+
+  const segments = cmdLine.split(/\r?\n|;|&&|\|\||\|/);
+  const nodeExecRe = /^\s*(?:cmd(?:\.exe)?\s+\/c\s+)?(?:&\s*)?(?:"[^"]*node(?:\.exe)?"|'[^']*node(?:\.exe)?'|\S*node(?:\.exe)?|\$node\w*)\s/i;
+  const httpClientRe = /\b(?:Invoke-RestMethod|Invoke-WebRequest|irm|iwr|curl(?:\.exe)?|wget|fetch\s*\()/i;
+  const notifyUrlRe = /https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/notify\b/i;
+  const vmUrlRe = /https?:\/\/[^\s"'`]*voicemonkey\.io\/announce(?:ment)?\b/i;
+
+  for (const seg of segments) {
+    if (/send-alexa\.js\b/i.test(seg)
+      && !/--(?:dry-run|check|help)\b/i.test(seg)
+      && nodeExecRe.test(seg)) {
+      return true;
+    }
+    if ((notifyUrlRe.test(seg) || vmUrlRe.test(seg)) && httpClientRe.test(seg)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function analyzeLastTurn(entries, lastNotifiedStepIndex = -1) {
   if (!Array.isArray(entries) || entries.length === 0) {
     return null;
@@ -647,13 +673,7 @@ function analyzeLastTurn(entries, lastNotifiedStepIndex = -1) {
       totalToolCount += 1;
       toolNames.push(name);
 
-      const argsStr = JSON.stringify(tc.args || '');
-      if (
-        (argsStr.includes('/notify') && argsStr.includes('127.0.0.1'))
-        || argsStr.includes('send-alexa.js')
-        || argsStr.includes('voicemonkey.io/announce')
-        || argsStr.includes('voicemonkey.io/announcement')
-      ) {
+      if (isDirectNotifyCommand(name, tc.args)) {
         alreadyNotifiedInTurn = true;
       }
 
@@ -812,6 +832,7 @@ module.exports = {
   formatProtocolSpeech,
   parseTranscriptJsonl,
   detectAlexaBridgeOrigin,
+  isDirectNotifyCommand,
   analyzeLastTurn,
   loadState,
   saveState,
