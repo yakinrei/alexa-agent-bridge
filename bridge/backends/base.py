@@ -141,10 +141,13 @@ def run_cli_command(
     cwd: str | None,
     timeout: float,
     stdin_text: str | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
     """Run a non-interactive CLI agent subprocess safely with UTF-8 decoding."""
     env = os.environ.copy()
     env.setdefault("PYTHONIOENCODING", "utf-8")
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run(
         cmd,
         cwd=cwd or None,
