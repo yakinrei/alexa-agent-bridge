@@ -1,5 +1,12 @@
 {
   "alexa-agent-bridge": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "cmd /c node \"%USERPROFILE%\\.gemini\\config\\plugins\\alexa-agent-bridge\\scripts\\sync-env-hook.js\"",
+        "timeout": 5
+      }
+    ],
     "Stop": [
       {
         "type": "command",

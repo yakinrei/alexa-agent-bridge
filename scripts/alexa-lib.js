@@ -811,6 +811,73 @@ async function sendViaVoiceMonkey(speech, config, creds) {
   }
 }
 
+function syncAntigravityEnvToBridge(options = {}) {
+  const env = options.env || process.env;
+  const envPath = options.envPath || BRIDGE_ENV_PATH;
+  const liveAddr = String(env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const liveCsrf = String(env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  if (!liveAddr || !liveCsrf) {
+    return { updated: false, reason: 'missing_live_env' };
+  }
+  if (!envPath || !fs.existsSync(envPath)) {
+    return { updated: false, reason: 'bridge_env_missing' };
+  }
+
+  try {
+    const raw = fs.readFileSync(envPath, 'utf8').replace(/^\uFEFF/, '');
+    const lines = raw.split(/\r?\n/);
+    let curAddr = '';
+    let curCsrf = '';
+    let hasAddr = false;
+    let hasCsrf = false;
+
+    const updatedLines = lines.map((line) => {
+      const s = line.trim();
+      if (s && !s.startsWith('#') && s.includes('=')) {
+        const eq = s.indexOf('=');
+        const key = s.slice(0, eq).trim();
+        const val = s.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+        if (key === 'ANTIGRAVITY_LS_ADDRESS') {
+          hasAddr = true;
+          curAddr = val;
+          return `ANTIGRAVITY_LS_ADDRESS=${liveAddr}`;
+        }
+        if (key === 'ANTIGRAVITY_CSRF_TOKEN') {
+          hasCsrf = true;
+          curCsrf = val;
+          return `ANTIGRAVITY_CSRF_TOKEN=${liveCsrf}`;
+        }
+      }
+      return line;
+    });
+
+    if (curAddr === liveAddr && curCsrf === liveCsrf) {
+      return { updated: false, reason: 'unchanged', lsAddress: liveAddr };
+    }
+
+    if (!hasAddr) updatedLines.push(`ANTIGRAVITY_LS_ADDRESS=${liveAddr}`);
+    if (!hasCsrf) updatedLines.push(`ANTIGRAVITY_CSRF_TOKEN=${liveCsrf}`);
+
+    const out = updatedLines.join('\n').replace(/\n*$/, '\n');
+    const tmpPath = `${envPath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmpPath, out, 'utf8');
+    fs.renameSync(tmpPath, envPath);
+
+    if (!options.silent) {
+      appendLog('INFO', 'Synced updated Antigravity endpoint to bridge/.env', {
+        oldAddress: curAddr || '(empty)',
+        newAddress: liveAddr,
+      });
+    }
+    return { updated: true, oldAddress: curAddr, lsAddress: liveAddr };
+  } catch (err) {
+    if (!options.silent) {
+      appendLog('WARN', 'Failed to sync Antigravity endpoint to bridge/.env', { error: err.message });
+    }
+    return { updated: false, reason: 'write_error', error: err.message };
+  }
+}
+
 module.exports = {
   PLUGIN_ROOT,
   CONFIG_PATH,
@@ -822,7 +889,9 @@ module.exports = {
   appendLog,
   loadConfig,
   saveConfig,
+  parseDotenvFile,
   loadVoiceMonkeyCredentials,
+  syncAntigravityEnvToBridge,
   prettifyProjectName,
   readConversationMeta,
   resolveProjectName,

@@ -26,6 +26,7 @@ const {
   analyzeLastTurn,
   loadState,
   saveState,
+  syncAntigravityEnvToBridge,
 } = require('./alexa-lib');
 
 const SEND_SCRIPT = path.join(__dirname, 'send-alexa.js');
@@ -196,6 +197,9 @@ async function handleStopPayload(payload, options = {}) {
 async function main() {
   const dryRun = process.argv.includes('--dry-run');
   try {
+    if (!dryRun) {
+      syncAntigravityEnvToBridge();
+    }
     const raw = (await readStdin()).replace(/^\uFEFF/, '');
     if (!raw.trim()) {
       allowStop();

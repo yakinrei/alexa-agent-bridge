@@ -361,6 +361,30 @@ def _refresh_env_once() -> None:
     load_dotenv(BASE_DIR / ".env", override=True)
 
 
+def _refresh_antigravity_endpoint() -> None:
+    """Pick up updated ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN from bridge/.env."""
+    env_path = BASE_DIR / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        old_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+        for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            if key in ("ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"):
+                val = value.strip().strip('"').strip("'")
+                if val:
+                    os.environ[key] = val
+        new_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+        if old_addr and new_addr and old_addr != new_addr:
+            log.info("Detected updated Antigravity endpoint: %s -> %s", old_addr, new_addr)
+    except OSError as exc:
+        log.warning("Could not refresh Antigravity endpoint from .env: %s", exc)
+
+
 def _run_with_one_shot_heal(
     project_name: str,
     task: str,
@@ -379,6 +403,8 @@ def _run_with_one_shot_heal(
         overrides = load_bridge_projects()
         backend = _select_backend_for_project(project_name, overrides, backend_override=backend_override)
         last_backend_name = backend.name
+        if backend.name == "antigravity":
+            _refresh_antigravity_endpoint()
         if is_create:
             default_task = str(locale_data.get("default_create_task", "Initialize the basic project structure."))
             folder_note = (
