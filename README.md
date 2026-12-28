@@ -48,6 +48,7 @@ Two-way voice bridge connecting **Amazon Alexa** (via **Voice Monkey v3**) to mu
 ## Notes & Limitations
 
 - **Windows v1:** PowerShell 5.1 scripts are included for Windows; macOS/Linux scripts are planned for v2.
+- **Antigravity restart (port/token sync limitation):** `SessionStart` and `Stop` hooks automatically sync `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` into `bridge/.env` whenever Antigravity restarts on a new port/token (and `server.py` reloads them before dispatch). However, **if Antigravity restarts and you invoke Alexa *before* opening a chat or sending any message in Antigravity**, neither hook has fired yet — so the bridge will still hold the old port/token until you start or finish any interaction in Antigravity (or run `bridge\scripts\start.ps1` from inside Antigravity).
 - **Best-effort Antigravity discovery:** `antigravity` reads `~/.gemini/antigravity/conversation_summaries.db` read-only. Because that is an internal, undocumented file, if a future Antigravity update changes its schema the bridge falls back to `bridge/config.json` aliases and reports `discovery_warning` in `/health`.
 - **Migrating from standalone `alexa-protocol-notifier`:** disable or uninstall the old standalone plugin after enabling `alexa-agent-bridge` to avoid duplicate announcements.
 - **Security:** `ALEXA_SKILL_ID` validation is enforced on `/alexa` when set, and `/notify` only accepts loopback requests (or matching `NOTIFY_SECRET`). Alexa request signature verification is planned for v2. Never commit `.env`, `config.json`, logs, or state files.
