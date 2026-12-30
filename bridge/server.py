@@ -368,6 +368,11 @@ def _run_with_one_shot_heal(
     on_start = (lambda pid: TASK_STORE.set_pid(task_id, pid)) if task_id is not None else None
     should_cancel = (lambda: TASK_STORE.is_cancel_requested(task_id)) if task_id is not None else None
     on_heartbeat = (lambda: TASK_STORE.heartbeat(task_id)) if task_id is not None else None
+    perm_profile = "trusted"
+    if task_id is not None:
+        t_rec = TASK_STORE.get_task(task_id)
+        if t_rec:
+            perm_profile = normalize_permission_profile(str(t_rec.get("permissionProfile") or "trusted"))
 
     for attempt in range(1, max_attempts + 1):
         if should_cancel and should_cancel():
@@ -406,6 +411,7 @@ def _run_with_one_shot_heal(
             on_start=on_start,
             should_cancel=should_cancel,
             on_heartbeat=on_heartbeat,
+            permission_profile=perm_profile,
         )
         raw_out = getattr(last_result, "raw_output", "") or ""
         if getattr(last_result, "cancelled", False):
@@ -545,7 +551,7 @@ NON_RETRYABLE_ERROR_CLASSES = frozenset({"sandbox", "cancelled", "config"})
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.6.1"
+    server_version = "AlexaAgentBridge/1.7.0"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
@@ -620,7 +626,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.6.1",
+                    "version": "1.7.0",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -820,19 +826,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if not self._authorized_notify():
             self._send_json(403, {"error": "Forbidden"})
             return
-        existing = TASK_STORE.get_task(task_id)
-        if not existing:
+        approved, won = TASK_STORE.approve_task_atomic(task_id)
+        if not approved:
             self._send_json(404, {"error": "Task not found"})
             return
-        if existing.get("status") != "queued" or existing.get("errorClass") != "awaiting_approval":
-            self._send_json(200, {"ok": True, "task": existing})
+        if not won:
+            self._send_json(409, {"error": "Task is not awaiting approval or was already approved.", "task": approved})
             return
-        approved = TASK_STORE.approve_task(task_id)
-        project_name = str(existing.get("project") or "")
-        task_text = str(existing.get("task") or "")
-        orig_backend = str(existing.get("backend") or "").strip().lower()
+        project_name = str(approved.get("project") or "")
+        task_text = str(approved.get("task") or "")
+        orig_backend = str(approved.get("backend") or "").strip().lower()
         be_override = orig_backend if orig_backend in BACKEND_CLASSES and orig_backend != DEFAULT_BACKEND else ""
-        origin = str(existing.get("origin") or "api")
+        origin = str(approved.get("origin") or "api")
         _, loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
         TASK_SCHEDULER.submit(
             task_id,
@@ -894,6 +899,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if not self._authorized_notify():
             self._send_json(403, {"error": "Forbidden"})
             return
+        idem_key = str(self.headers.get("Idempotency-Key") or "").strip()
+        if idem_key and not TASK_STORE.consume_request_id(f"retry:{task_id}:{idem_key}", ttl_seconds=300.0):
+            self._send_json(409, {"error": "Duplicate retry request."})
+            return
         orig = TASK_STORE.get_task(task_id)
         if not orig:
             self._send_json(404, {"error": "Task not found"})
@@ -904,6 +913,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         project_name = str(orig.get("project") or "").strip()
         task_text = str(orig.get("task") or "").strip()
         orig_backend = str(orig.get("backend") or "").strip().lower()
+        orig_profile = normalize_permission_profile(str(orig.get("permissionProfile") or "trusted"))
         be_override = orig_backend if orig_backend in BACKEND_CLASSES and orig_backend != DEFAULT_BACKEND else ""
         _, loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
         new_id = self._start_task(
@@ -912,6 +922,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             loc,
             backend_override=be_override,
             origin=f"retry:#{task_id}",
+            permission_profile=orig_profile,
         )
         self._send_json(202, {"ok": True, "taskId": new_id, "task": TASK_STORE.get_task(new_id)})
 
@@ -1005,6 +1016,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         req = data.get("request", {}) or {}
         req_id = str(req.get("requestId") or "").strip()
+        if VERIFY_ALEXA_SIGNATURE and not req_id:
+            log.warning("Rejected Alexa request missing requestId.")
+            self._send_json(400, {"error": "Missing Alexa requestId"})
+            return
         if req_id and not TASK_STORE.consume_request_id(req_id, ttl_seconds=300.0):
             log.warning("Rejected replayed Alexa requestId=%s", req_id)
             self._send_json(400, {"error": "Duplicate Alexa requestId"})
@@ -1466,11 +1481,11 @@ def main() -> None:
         sys.exit(2)
 
     try:
-        interrupted, alive = TASK_STORE.reconcile_on_boot()
+        interrupted, orphaned = TASK_STORE.reconcile_on_boot()
         if interrupted:
             log.warning("Marked %d leftover running task(s) as interrupted after restart.", interrupted)
-        if alive:
-            log.info("Detected %d task(s) whose OS PID is still alive after restart.", alive)
+        if orphaned:
+            log.warning("Marked %d surviving PID task(s) as orphaned (cannot reattach stdout/stderr).", orphaned)
         queued = TASK_STORE.get_queued_tasks()
         if queued:
             _, default_loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
@@ -1493,7 +1508,7 @@ def main() -> None:
         projects = _list_all_projects(backend)
         server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
         log.info(
-            "Alexa Agent Bridge v1.6.1 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
+            "Alexa Agent Bridge v1.7.0 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
             HOST,
             PORT,
             backend.name,

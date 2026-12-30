@@ -143,6 +143,7 @@ class AgentBackend(ABC):
         on_start: Callable[[int], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
         on_heartbeat: Callable[[], None] | None = None,
+        permission_profile: str = "trusted",
     ) -> TaskResult:
         """Execute a task on the backend and return a TaskResult."""
 
@@ -199,10 +200,14 @@ def run_cli_command(
     should_cancel: Callable[[], bool] | None = None,
     on_heartbeat: Callable[[], None] | None = None,
     heartbeat_interval: float = 15.0,
+    permission_profile: str = "trusted",
 ) -> tuple[int, str, str]:
     """Run a non-interactive CLI agent via Popen with sandbox checks, heartbeat, and real cancel."""
+    is_restricted = (permission_profile or "trusted").strip().lower() == "restricted"
     safe_cwd = validate_project_cwd(cwd, allowed_base_dir=allowed_base_dir)
-    env = build_sanitized_env(extra_env)
+    if is_restricted and not safe_cwd:
+        raise SandboxViolationError("Restricted permission profile requires a validated project directory.")
+    env = build_sanitized_env(extra_env, restricted=is_restricted)
     sandbox_cfg = get_sandbox_config()
     eff_cmd = cmd
     if sandbox_cfg["mode"] == "docker":
@@ -211,7 +216,8 @@ def run_cli_command(
             raise SandboxViolationError(
                 "Docker sandbox is enabled, but Docker Desktop is not running. Start Docker Desktop or switch back to Host mode in /ui."
             )
-        eff_cmd = wrap_command_for_docker(cmd, safe_cwd, env, image=sandbox_cfg["dockerImage"])
+        net_mode = "none" if is_restricted else "bridge"
+        eff_cmd = wrap_command_for_docker(cmd, safe_cwd, env, image=sandbox_cfg["dockerImage"], network_mode=net_mode)
 
     popen_kwargs: dict[str, Any] = {
         "cwd": safe_cwd,

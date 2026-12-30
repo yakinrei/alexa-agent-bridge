@@ -2,6 +2,17 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.7.0 Reliability & Security Hardening (Round 4 Fixes)
+
+### P0 Security & Concurrency Fixes
+- **Preserve `permissionProfile` on retry (`POST /tasks/<id>/retry`):** retrying a `manual_approval` or `restricted` task no longer silently downgrades it to `trusted`; `manual_approval` tasks return to `awaiting_approval` until approved again. Added optional `Idempotency-Key` deduplication on retries.
+- **Atomic approval transition (`approve_task_atomic()`):** `POST /tasks/<id>/approve` now performs a single atomic `UPDATE ... WHERE status='queued' AND error_class='awaiting_approval'` and returns `409 Conflict` to losing concurrent callers. `TaskScheduler.submit()` also rejects duplicate `task_id` submissions.
+- **Active enforcement of `restricted` permission profile:** `permissionProfile` now flows from `server.py` into all backends and `run_cli_command()`. `restricted` requires a validated non-empty `cwd`, strips provider API keys from child `env` by default, and enforces `--network=none` in Docker mode.
+
+### P1 Process Recovery & Container Safety
+- **PID creation timestamp + honest `orphaned` state (`bridge/task_store.py`):** stores `pid_started_at` (Windows `GetProcessTimes` / POSIX `/proc/<pid>/stat`) to prevent PID-reuse false positives. Surviving unattachable processes are marked `failed / orphaned` instead of remaining stuck in `running` forever.
+- **Docker root UID 0 guard & mandatory Alexa `requestId`:** refuses explicit/auto `--user 0` in Docker unless `SANDBOX_ALLOW_ROOT=true`; rejects missing `request.requestId` with `HTTP 400` when `VERIFY_ALEXA_SIGNATURE=true`.
+
 ## 2026-12-30 — v1.6.1 Round 3 Security & Maintenance Hardening
 
 ### Security & Hardening

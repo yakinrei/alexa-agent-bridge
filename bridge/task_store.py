@@ -37,6 +37,47 @@ def _utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _get_pid_start_time(pid: int | None) -> float | None:
+    """Return an OS process creation timestamp token for PID-reuse detection."""
+    if not pid or int(pid) <= 0:
+        return None
+    pid_i = int(pid)
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid_i)
+            if not handle:
+                return None
+            try:
+                creation = wintypes.FILETIME()
+                exit_t = wintypes.FILETIME()
+                kernel_t = wintypes.FILETIME()
+                user_t = wintypes.FILETIME()
+                if not kernel32.GetProcessTimes(
+                    handle,
+                    ctypes.byref(creation),
+                    ctypes.byref(exit_t),
+                    ctypes.byref(kernel_t),
+                    ctypes.byref(user_t),
+                ):
+                    return None
+                return float((creation.dwHighDateTime << 32) | creation.dwLowDateTime)
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return None
+    try:
+        stat_text = Path(f"/proc/{pid_i}/stat").read_text(encoding="utf-8", errors="ignore")
+        after_comm = stat_text.rsplit(")", 1)[-1].split()
+        # Field 22 (0-indexed 19 after ')') is starttime in clock ticks since boot.
+        return float(after_comm[19]) if len(after_comm) > 19 else None
+    except Exception:
+        return None
+
+
 def _is_pid_alive(pid: int | None) -> bool:
     """Return True if an OS process with the given PID currently exists and is running."""
     if not pid or int(pid) <= 0:
@@ -135,9 +176,11 @@ class TaskScheduler:
         self._active_projects: set[str] = set()
 
     def submit(self, task_id: int, project: str, runner: Callable[[], None]) -> bool:
-        """Queue a task; returns True if it started immediately, False if queued."""
+        """Queue a task (ignoring duplicate task_ids); returns True if started immediately."""
         proj_key = normalize_key(project) or f"__task_{task_id}"
         with self._lock:
+            if task_id in self._active_ids or any(tid == task_id for tid, _pk, _fn in self._pending):
+                return False
             self._pending.append((task_id, proj_key, runner))
             started = self._pump_locked()
         return task_id in started
@@ -229,6 +272,7 @@ class TaskStore:
                         output_log TEXT NOT NULL DEFAULT '',
                         permission_profile TEXT NOT NULL DEFAULT 'trusted',
                         pid INTEGER,
+                        pid_started_at REAL,
                         cancel_requested INTEGER NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL,
                         started_at TEXT,
@@ -243,6 +287,8 @@ class TaskStore:
                     con.execute("ALTER TABLE tasks ADD COLUMN output_log TEXT NOT NULL DEFAULT ''")
                 if "permission_profile" not in cols:
                     con.execute("ALTER TABLE tasks ADD COLUMN permission_profile TEXT NOT NULL DEFAULT 'trusted'")
+                if "pid_started_at" not in cols:
+                    con.execute("ALTER TABLE tasks ADD COLUMN pid_started_at REAL")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_norm, id DESC)")
                 con.execute(
@@ -351,10 +397,14 @@ class TaskStore:
 
     def set_pid(self, task_id: int, pid: int | None) -> None:
         now = _utc_now_iso()
+        started_at = _get_pid_start_time(pid) if pid else None
         with self._lock:
             con = self._connect()
             try:
-                con.execute("UPDATE tasks SET pid=?, updated_at=? WHERE id=?", (pid, now, task_id))
+                con.execute(
+                    "UPDATE tasks SET pid=?, pid_started_at=?, updated_at=? WHERE id=?",
+                    (pid, started_at, now, task_id),
+                )
                 con.commit()
                 row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                 task = self._row_to_dict(row)
@@ -475,65 +525,95 @@ class TaskStore:
                 con.close()
 
     def reconcile_on_boot(self) -> tuple[int, int]:
-        """Reconcile leftover running tasks on boot by checking if their PIDs are still alive.
+        """Reconcile leftover running tasks on boot using PID + creation timestamp.
 
-        Returns (interrupted_count, still_alive_count). Queued tasks are untouched so
-        the scheduler can recover them automatically.
+        - Dead PID or mismatched creation timestamp (PID reuse) -> failed / 'interrupted'.
+        - Same live process surviving a bridge crash (no Popen pipes to reattach) ->
+          failed / 'orphaned' so tasks never stay stuck forever in 'running'.
+
+        Returns (interrupted_count, orphaned_count). Queued tasks stay intact.
         """
         now = _utc_now_iso()
         interrupted = 0
-        alive = 0
+        orphaned = 0
         with self._lock:
             con = self._connect()
             try:
-                rows = con.execute("SELECT id, pid FROM tasks WHERE status='running'").fetchall()
+                rows = con.execute("SELECT id, pid, pid_started_at FROM tasks WHERE status='running'").fetchall()
                 for row in rows:
                     tid = int(row["id"])
                     pid = row["pid"]
+                    saved_start = row["pid_started_at"]
+                    is_same_alive = False
                     if pid and _is_pid_alive(int(pid)):
-                        alive += 1
-                        continue
-                    con.execute(
-                        """
-                        UPDATE tasks
-                        SET status='failed', error_class='interrupted',
-                            error_message='Bridge restarted while task was active.',
-                            pid=NULL, updated_at=?, finished_at=?
-                        WHERE id=?
-                        """,
-                        (now, now, tid),
-                    )
-                    interrupted += 1
+                        if saved_start is None:
+                            is_same_alive = True
+                        else:
+                            cur_start = _get_pid_start_time(int(pid))
+                            is_same_alive = cur_start is not None and abs(float(cur_start) - float(saved_start)) < 1.0
+                    if is_same_alive:
+                        con.execute(
+                            """
+                            UPDATE tasks
+                            SET status='failed', error_class='orphaned',
+                                error_message=?, updated_at=?, finished_at=?
+                            WHERE id=?
+                            """,
+                            (f"Bridge restarted while PID {pid} was still running (cannot reattach stdout/stderr).", now, now, tid),
+                        )
+                        orphaned += 1
+                    else:
+                        con.execute(
+                            """
+                            UPDATE tasks
+                            SET status='failed', error_class='interrupted',
+                                error_message='Bridge restarted while task was active.',
+                                pid=NULL, pid_started_at=NULL, updated_at=?, finished_at=?
+                            WHERE id=?
+                            """,
+                            (now, now, tid),
+                        )
+                        interrupted += 1
                 con.commit()
             finally:
                 con.close()
-        return interrupted, alive
+        return interrupted, orphaned
 
     def mark_interrupted_on_boot(self) -> int:
         """Mark leftover running tasks with dead/missing PIDs as interrupted on boot."""
         interrupted, _alive = self.reconcile_on_boot()
         return interrupted
 
-    def approve_task(self, task_id: int) -> dict[str, Any] | None:
-        """Clear the manual_approval gate on a queued task so the scheduler can execute it."""
+    def approve_task_atomic(self, task_id: int) -> tuple[dict[str, Any] | None, bool]:
+        """Atomically approve a task awaiting manual approval.
+
+        Returns (task_dict_or_none, won_transition). Only the single caller with
+        won_transition=True may submit the task to the scheduler.
+        """
         now = _utc_now_iso()
         with self._lock:
             con = self._connect()
             try:
-                row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-                if row is None:
-                    return None
-                if row["status"] != "queued" or row["error_class"] != "awaiting_approval":
-                    return self._row_to_dict(row)
-                con.execute(
-                    "UPDATE tasks SET error_class='', error_message='', updated_at=? WHERE id=?",
+                cur = con.execute(
+                    """
+                    UPDATE tasks
+                    SET error_class='', error_message='', updated_at=?
+                    WHERE id=? AND status='queued' AND error_class='awaiting_approval'
+                    """,
                     (now, task_id),
                 )
+                won = int(cur.rowcount or 0) == 1
                 con.commit()
-                task = self._row_to_dict(con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+                row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+                task = self._row_to_dict(row)
             finally:
                 con.close()
-        self._emit("task.updated", task)
+        if won:
+            self._emit("task.updated", task)
+        return task, won
+
+    def approve_task(self, task_id: int) -> dict[str, Any] | None:
+        task, _won = self.approve_task_atomic(task_id)
         return task
 
     def get_queued_tasks(self) -> list[dict[str, Any]]:

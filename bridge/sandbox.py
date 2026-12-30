@@ -114,11 +114,13 @@ def wrap_command_for_docker(
     env: dict[str, str],
     *,
     image: str | None = None,
+    network_mode: str = "bridge",
 ) -> list[str]:
     """Wrap a CLI agent command to run inside an isolated Docker container.
 
-    Mounts only `cwd` at `/workspace`, applies CPU/memory/PID caps, and forwards
-    only allowlisted provider API keys via `-e KEY` (no secrets on argv).
+    Mounts only `cwd` at `/workspace`, applies CPU/memory/PID caps, enforces
+    network policy (`none` for restricted profile), drops all Linux capabilities,
+    and refuses auto-mapping host UID 0 unless SANDBOX_ALLOW_ROOT=true.
     """
     if not cmd:
         raise SandboxViolationError("Cannot run empty command in Docker sandbox.")
@@ -128,6 +130,7 @@ def wrap_command_for_docker(
     if not docker_bin:
         raise SandboxViolationError("Docker sandbox enabled, but 'docker' CLI was not found.")
     eff_image = (image or get_sandbox_config()["dockerImage"] or DEFAULT_DOCKER_IMAGE).strip()
+    eff_net = network_mode if network_mode in ("none", "bridge") else "none"
 
     # Replace Windows host absolute binary paths (e.g. claude.exe) with bare CLI name for Linux containers.
     exe = cmd[0]
@@ -140,7 +143,7 @@ def wrap_command_for_docker(
         "run",
         "--rm",
         "-i",
-        "--network=bridge",
+        f"--network={eff_net}",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--read-only",
@@ -154,11 +157,17 @@ def wrap_command_for_docker(
         "-w",
         "/workspace",
     ]
+    allow_root = os.environ.get("SANDBOX_ALLOW_ROOT", "false").strip().lower() in ("1", "true", "yes", "on")
     docker_user = os.environ.get("SANDBOX_DOCKER_USER", "").strip()
     if docker_user:
+        if docker_user.split(":")[0] == "0" and not allow_root:
+            raise SandboxViolationError("Refusing to run Docker sandbox as UID 0 (set SANDBOX_ALLOW_ROOT=true to override).")
         wrapped.extend(["--user", docker_user])
     elif os.name != "nt" and hasattr(os, "getuid") and hasattr(os, "getgid"):
-        wrapped.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+        uid = os.getuid()
+        if uid != 0:
+            wrapped.extend(["--user", f"{uid}:{os.getgid()}"])
+        # If host is root (uid == 0), omit --user so image's non-root USER node stays active.
     for key in sorted(ALLOWED_CONTAINER_ENV_KEYS):
         if key in env and env[key]:
             # Pass key name only so secret values never appear in process argv.
@@ -230,9 +239,17 @@ def validate_project_cwd(cwd: str | None, allowed_base_dir: str = "") -> str | N
     return str(target)
 
 
-def build_sanitized_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Return a copy of os.environ with bridge-owned secrets removed."""
+def build_sanitized_env(extra_env: dict[str, str] | None = None, *, restricted: bool = False) -> dict[str, str]:
+    """Return a copy of os.environ with bridge-owned secrets removed.
+
+    When restricted=True, provider API keys are also stripped unless explicitly
+    injected via extra_env.
+    """
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV_KEYS}
+    if restricted:
+        for key in list(env.keys()):
+            if key in ALLOWED_CONTAINER_ENV_KEYS and key not in ("PYTHONIOENCODING", "ALEXA_BRIDGE_ORIGIN"):
+                env.pop(key, None)
     env.setdefault("PYTHONIOENCODING", "utf-8")
     if extra_env:
         env.update(extra_env)

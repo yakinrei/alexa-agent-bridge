@@ -67,6 +67,7 @@ class DeepSeekHarnessBackend(AgentBackend):
         on_start: Callable[[int], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
         on_heartbeat: Callable[[], None] | None = None,
+        permission_profile: str = "trusted",
     ) -> TaskResult:
         exe = shutil.which(self.binary) or self.binary
         cmd = [exe, "--profile", "headless", *self.extra_args, prompt]
@@ -82,6 +83,7 @@ class DeepSeekHarnessBackend(AgentBackend):
                 on_start=on_start,
                 should_cancel=should_cancel,
                 on_heartbeat=on_heartbeat,
+                permission_profile=permission_profile,
             )
         except TaskCancelledError:
             return TaskResult(ok=False, cancelled=True, error="Cancelled by user.", error_class="cancelled")

@@ -1089,10 +1089,11 @@ class TestV16Reliability(unittest.TestCase):
             store.mark_running(t_dead["id"])
             store.set_pid(t_dead["id"], 99999999)
 
-            interrupted, alive = store.reconcile_on_boot()
+            interrupted, orphaned = store.reconcile_on_boot()
             self.assertEqual(interrupted, 1)
-            self.assertEqual(alive, 1)
-            self.assertEqual(store.get_task(t_alive["id"])["status"], "running")
+            self.assertEqual(orphaned, 1)
+            self.assertEqual(store.get_task(t_alive["id"])["status"], "failed")
+            self.assertEqual(store.get_task(t_alive["id"])["errorClass"], "orphaned")
             self.assertEqual(store.get_task(t_dead["id"])["errorClass"], "interrupted")
 
     def test_single_instance_lock_blocks_second_process(self) -> None:
@@ -1286,6 +1287,188 @@ class TestRound3Hardening(unittest.TestCase):
             finally:
                 httpd.shutdown()
                 httpd.server_close()
+
+
+class TestV17SecurityAndRaces(unittest.TestCase):
+    def test_concurrent_approve_only_submits_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            t_item = store.create_task(
+                backend="dsh",
+                project="Arena",
+                task_text="sensitive",
+                origin="api",
+                permission_profile="manual_approval",
+            )
+            tid = t_item["id"]
+            submit_calls = 0
+            submit_lock = threading.Lock()
+
+            class CountingScheduler:
+                def submit(self, task_id, project, runner):
+                    nonlocal submit_calls
+                    with submit_lock:
+                        submit_calls += 1
+                    return True
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            codes: list[int] = []
+            codes_lock = threading.Lock()
+            barrier = threading.Barrier(2)
+
+            def fire_approve():
+                barrier.wait()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/tasks/{tid}/approve",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        code = resp.status
+                except urllib.error.HTTPError as exc:
+                    code = exc.code
+                with codes_lock:
+                    codes.append(code)
+
+            try:
+                with patch.object(server, "TASK_STORE", store), patch.object(
+                    server, "TASK_SCHEDULER", CountingScheduler()
+                ), patch.object(server, "NOTIFY_SECRET", ""):
+                    t1 = threading.Thread(target=fire_approve)
+                    t2 = threading.Thread(target=fire_approve)
+                    t1.start(); t2.start(); t1.join(); t2.join()
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+            self.assertEqual(sorted(codes), [200, 409])
+            self.assertEqual(submit_calls, 1)
+
+    def test_retry_preserves_permission_profile_and_idempotency(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            sched = server.TaskScheduler(max_concurrent=1)
+            t_ma = store.create_task(
+                backend="dsh", project="Arena", task_text="deploy", permission_profile="manual_approval"
+            )
+            store.approve_task_atomic(t_ma["id"])
+            store.finish_task(t_ma["id"], "failed", error_class="agent_exit", error_message="err")
+
+            t_res = store.create_task(
+                backend="dsh", project="Docs", task_text="audit", permission_profile="restricted"
+            )
+            store.finish_task(t_res["id"], "failed", error_class="agent_exit", error_message="err")
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(server, "TASK_STORE", store), patch.object(
+                    server, "TASK_SCHEDULER", sched
+                ), patch.object(server, "NOTIFY_SECRET", ""), patch.object(
+                    server, "dispatch_task"
+                ):
+                    req_ma = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/{t_ma['id']}/retry",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json", "Idempotency-Key": "rk-1"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_ma, timeout=5) as resp:
+                        retried = json.loads(resp.read().decode("utf-8"))["task"]
+                    self.assertEqual(retried["permissionProfile"], "manual_approval")
+                    self.assertEqual(retried["errorClass"], "awaiting_approval")
+
+                    # Duplicate Idempotency-Key retry returns 409
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req_ma, timeout=5)
+                    self.assertEqual(ctx.exception.code, 409)
+
+                    # Restricted profile preserved
+                    req_res = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/{t_res['id']}/retry",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_res, timeout=5) as resp:
+                        retried_r = json.loads(resp.read().decode("utf-8"))["task"]
+                    self.assertEqual(retried_r["permissionProfile"], "restricted")
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_restricted_mode_docker_network_none_and_uid0_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "p"
+            proj.mkdir()
+            with patch.dict("os.environ", {"OPENAI_API_KEY": "sk-secret", "NOTIFY_SECRET": "ns-secret"}):
+                env_r = sandbox.build_sanitized_env(restricted=True)
+                self.assertNotIn("OPENAI_API_KEY", env_r)
+                self.assertNotIn("NOTIFY_SECRET", env_r)
+            with patch("shutil.which", return_value="/usr/bin/docker"):
+                wrapped = sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {}, network_mode="none")
+                self.assertIn("--network=none", wrapped)
+                with patch.dict("os.environ", {"SANDBOX_DOCKER_USER": "0:0", "SANDBOX_ALLOW_ROOT": "false"}):
+                    with self.assertRaises(sandbox.SandboxViolationError):
+                        sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {})
+
+        # Scheduler ignores duplicate task_id submissions
+        sched = server.TaskScheduler(max_concurrent=2)
+        gate = threading.Event()
+        self.assertTrue(sched.submit(42, "arena", lambda: gate.wait(2.0)))
+        self.assertFalse(sched.submit(42, "arena", lambda: None))
+        gate.set()
+
+    def test_pid_reuse_detected_as_interrupted(self) -> None:
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            t = store.create_task(backend="dsh", project="Arena", task_text="reused")
+            store.mark_running(t["id"])
+            store.set_pid(t["id"], os.getpid())
+            # Force mismatched creation timestamp to simulate OS PID reuse
+            with store._lock:
+                con = store._connect()
+                con.execute("UPDATE tasks SET pid_started_at=? WHERE id=?", (123.0, t["id"]))
+                con.commit()
+                con.close()
+            interrupted, orphaned = store.reconcile_on_boot()
+            self.assertEqual(interrupted, 1)
+            self.assertEqual(orphaned, 0)
+            self.assertEqual(store.get_task(t["id"])["errorClass"], "interrupted")
+
+    def test_missing_alexa_request_id_rejected_when_verifying_signature(self) -> None:
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(server, "VERIFY_ALEXA_SIGNATURE", True), patch.object(
+                server, "verify_alexa_request"
+            ), patch.object(server, "ALEXA_SKILL_ID", "amzn1.ask.skill.ok"), patch.object(
+                server, "REQUIRE_ALEXA_SKILL_ID", True
+            ):
+                payload = json.dumps({
+                    "session": {"application": {"applicationId": "amzn1.ask.skill.ok"}},
+                    "request": {"type": "LaunchRequest", "locale": "pt-BR"},
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/alexa", data=payload,
+                    headers={"Content-Type": "application/json"}, method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

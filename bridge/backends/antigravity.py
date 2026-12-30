@@ -152,6 +152,7 @@ class AntigravityBackend(AgentBackend):
         on_start: Callable[[int], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
         on_heartbeat: Callable[[], None] | None = None,
+        permission_profile: str = "trusted",
     ) -> TaskResult:
         short_title = task if len(task) <= 60 else task[:57].rstrip() + "..."
         payload: dict[str, Any] = {
