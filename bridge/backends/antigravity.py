@@ -60,7 +60,7 @@ class AntigravityBackend(AgentBackend):
 
     @property
     def poll_timeout(self) -> float:
-        return float(self._env.get("POLL_TIMEOUT_SECONDS", "300") or "300")
+        return float(self._env.get("POLL_TIMEOUT_SECONDS", "604800") or "604800")
 
     def is_configured(self) -> bool:
         return bool(self.ls_address and self.csrf_token)

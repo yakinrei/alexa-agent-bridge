@@ -37,7 +37,7 @@ class ClaudeCodeBackend(AgentBackend):
 
     @property
     def timeout(self) -> float:
-        return float(self._env.get("CLI_TIMEOUT_SECONDS", "300") or "300")
+        return float(self._env.get("CLI_TIMEOUT_SECONDS", "604800") or "604800")
 
     def is_configured(self) -> bool:
         return bool(shutil.which(self.binary) or Path(self.binary).is_file())
