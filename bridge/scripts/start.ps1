@@ -216,77 +216,109 @@ if ((Test-Path $CookiePath) -and (Test-Path $DaemonScript)) {
     }
 }
 
-# 2. Restart cloudflared quick tunnel and capture the new HTTPS URL
-$CloudflaredExe = Find-Cloudflared
-if (-not $CloudflaredExe) {
-    Write-Host "[ERROR] cloudflared not found. Install with:" -ForegroundColor Red
-    Write-Host "  winget install --id Cloudflare.cloudflared -e --source winget" -ForegroundColor Yellow
-    exit 1
-}
-
-$OldCf = Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue
-if ($OldCf) {
-    Write-Host "[..] Stopping previous cloudflared instance..." -ForegroundColor Yellow
-    $OldCf | Stop-Process -Force
-    Start-Sleep -Seconds 1
-}
-
-if (Test-Path $LogFile) { Remove-Item $LogFile -Force -ErrorAction SilentlyContinue }
-Write-Host "[..] Starting Cloudflare Tunnel..." -ForegroundColor Yellow
-Start-Process -FilePath $CloudflaredExe -ArgumentList "tunnel", "--url", "http://127.0.0.1:$Port", "--logfile", $LogFile -WindowStyle Hidden | Out-Null
-
+# 2. Ensure tunnel is running (Tailscale Funnel fixed URL or Cloudflare quick tunnel)
+$TunnelProvider = (Read-DotEnvValue "TUNNEL_PROVIDER").ToLower()
+if (-not $TunnelProvider) { $TunnelProvider = "cloudflared" }
+$CertType = "Wildcard"
 $TunnelUrl = ""
-for ($i = 0; $i -lt 50; $i++) {
-    Start-Sleep -Milliseconds 500
-    if (Test-Path $LogFile) {
-        $content = Get-Content $LogFile -Raw -ErrorAction SilentlyContinue
-        if ($content -match "https://[a-z0-9\-]+\.trycloudflare\.com") {
-            $TunnelUrl = $matches[0]
-            break
+
+if ($TunnelProvider -eq "tailscale") {
+    $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+    $TsExe = if ($tsCmd) { $tsCmd.Source } elseif (Test-Path "C:\Program Files\Tailscale\tailscale.exe") { "C:\Program Files\Tailscale\tailscale.exe" } else { "" }
+    if (-not $TsExe) {
+        Write-Host "[ERROR] Tailscale not found. Install with: winget install --id Tailscale.Tailscale -e --source winget" -ForegroundColor Red
+        exit 1
+    }
+    $OldCf = Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue
+    if ($OldCf) { $OldCf | Stop-Process -Force -ErrorAction SilentlyContinue }
+
+    Write-Host "[..] Ensuring Tailscale Funnel on HTTPS 443 -> 127.0.0.1:$Port..." -ForegroundColor Yellow
+    $null = & $TsExe funnel --bg --https=443 "http://127.0.0.1:$Port" 2>&1
+    $st = (& $TsExe status --json 2>$null | ConvertFrom-Json)
+    $dnsName = [string]$st.Self.DNSName
+    $dnsName = $dnsName.TrimEnd(".")
+    if (-not $dnsName) {
+        Write-Host "[ERROR] Could not read Tailscale DNS name. Ensure you are logged in (tailscale up)." -ForegroundColor Red
+        exit 1
+    }
+    $TunnelUrl = "https://$dnsName"
+    $CertType = "Trusted"
+} else {
+    $CloudflaredExe = Find-Cloudflared
+    if (-not $CloudflaredExe) {
+        Write-Host "[ERROR] cloudflared not found. Install with:" -ForegroundColor Red
+        Write-Host "  winget install --id Cloudflare.cloudflared -e --source winget" -ForegroundColor Yellow
+        exit 1
+    }
+
+    $OldCf = Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue
+    if ($OldCf) {
+        Write-Host "[..] Stopping previous cloudflared instance..." -ForegroundColor Yellow
+        $OldCf | Stop-Process -Force
+        Start-Sleep -Seconds 1
+    }
+
+    if (Test-Path $LogFile) { Remove-Item $LogFile -Force -ErrorAction SilentlyContinue }
+    Write-Host "[..] Starting Cloudflare Tunnel..." -ForegroundColor Yellow
+    Start-Process -FilePath $CloudflaredExe -ArgumentList "tunnel", "--url", "http://127.0.0.1:$Port", "--logfile", $LogFile -WindowStyle Hidden | Out-Null
+
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 500
+        if (Test-Path $LogFile) {
+            $content = Get-Content $LogFile -Raw -ErrorAction SilentlyContinue
+            if ($content -match "https://[a-z0-9\-]+\.trycloudflare\.com") {
+                $TunnelUrl = $matches[0]
+                break
+            }
         }
     }
-}
 
-if (-not $TunnelUrl) {
-    Write-Host "[ERROR] Could not capture Cloudflare Tunnel URL. See: $LogFile" -ForegroundColor Red
-    exit 1
+    if (-not $TunnelUrl) {
+        Write-Host "[ERROR] Could not capture Cloudflare Tunnel URL. See: $LogFile" -ForegroundColor Red
+        exit 1
+    }
 }
 
 $EndpointUrl = "$TunnelUrl/alexa"
 [System.IO.File]::WriteAllText($UrlFile, $EndpointUrl, $Utf8NoBom)
 try { Set-Clipboard -Value $EndpointUrl } catch { }
-Write-Host "[OK] Endpoint URL: $EndpointUrl (copied to clipboard)" -ForegroundColor Green
+Write-Host "[OK] Endpoint URL ($TunnelProvider): $EndpointUrl (copied to clipboard)" -ForegroundColor Green
 
 # 3. Update Alexa Skill manifest automatically via ASK CLI when available
 $env:NODE_OPTIONS = "--use-system-ca"
 $AskCmd = Get-Command ask -ErrorAction SilentlyContinue
 if ($AskCmd -and $SkillId) {
     Write-Host "[..] Updating Alexa Skill endpoint via ASK CLI..." -ForegroundColor Yellow
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
-        $rawManifest = (& ask smapi get-skill-manifest -s $SkillId -g development 2>&1) -join "`n"
-        if ($LASTEXITCODE -ne 0) { throw $rawManifest }
+        $rawManifest = (& ask smapi get-skill-manifest -s $SkillId -g development 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or -not $rawManifest.Trim()) { throw "Failed to fetch skill manifest" }
 
         $manifestObj = $rawManifest | ConvertFrom-Json
         if (-not $manifestObj.manifest.apis.custom.endpoint) {
             $manifestObj.manifest.apis.custom | Add-Member -NotePropertyName "endpoint" -NotePropertyValue ([pscustomobject]@{})
         }
         $manifestObj.manifest.apis.custom.endpoint.uri = $EndpointUrl
-        $manifestObj.manifest.apis.custom.endpoint.sslCertificateType = "Wildcard"
+        $manifestObj.manifest.apis.custom.endpoint.sslCertificateType = $CertType
 
         $tmpManifest = Join-Path $BridgeDir "manifest.tmp.json"
         $payload = $manifestObj | ConvertTo-Json -Depth 20
         [System.IO.File]::WriteAllText($tmpManifest, $payload, $Utf8NoBom)
 
         $updOut = (& ask smapi update-skill-manifest -s $SkillId -g development --manifest "file:$tmpManifest" 2>&1) -join "`n"
+        $updExit = $LASTEXITCODE
         Remove-Item $tmpManifest -Force -ErrorAction SilentlyContinue
-        if ($LASTEXITCODE -ne 0) { throw $updOut }
+        if ($updExit -ne 0) { throw $updOut }
 
-        Write-Host "[OK] Amazon Alexa endpoint updated automatically." -ForegroundColor Green
+        Write-Host "[OK] Amazon Alexa endpoint updated automatically ($CertType)." -ForegroundColor Green
     } catch {
         Write-Host "[WARN] ASK CLI endpoint update failed: $($_.Exception.Message)" -ForegroundColor Yellow
         $EndpointPage = "https://developer.amazon.com/alexa/console/ask/build/custom/$SkillId/development/$ConsoleLocale/endpoint"
         Write-Host "Open endpoint page (URL is in clipboard): $EndpointPage" -ForegroundColor Cyan
         Start-Process $EndpointPage
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
 } else {
     Write-Host "[INFO] ASK CLI not configured or ALEXA_SKILL_ID empty." -ForegroundColor Yellow

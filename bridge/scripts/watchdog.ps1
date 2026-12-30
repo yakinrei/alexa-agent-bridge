@@ -37,6 +37,8 @@ function Read-DotEnvValue([string]$Key) {
 
 $Port = Read-DotEnvValue "BRIDGE_PORT"
 if (-not $Port) { $Port = "8787" }
+$TunnelProvider = (Read-DotEnvValue "TUNNEL_PROVIDER").ToLower()
+if (-not $TunnelProvider) { $TunnelProvider = "cloudflared" }
 $RemotePort = Read-DotEnvValue "ALEXA_REMOTE_PORT"
 if (-not $RemotePort) { $RemotePort = "8788" }
 $TtsProvider = (Read-DotEnvValue "TTS_PROVIDER").ToLower()
@@ -112,7 +114,16 @@ while ($true) {
         $localOk = $false
     }
 
-    if (Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue) {
+    if ($TunnelProvider -eq "tailscale") {
+        $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+        $tsExe = if ($tsCmd) { $tsCmd.Source } elseif (Test-Path "C:\Program Files\Tailscale\tailscale.exe") { "C:\Program Files\Tailscale\tailscale.exe" } else { "" }
+        if ($tsExe) {
+            try {
+                $fs = (& $tsExe funnel status 2>$null) -join "`n"
+                if ($fs -match "Funnel on") { $cfOk = $true }
+            } catch { $cfOk = $false }
+        }
+    } elseif (Get-Process -Name "cloudflared" -ErrorAction SilentlyContinue) {
         $cfOk = $true
     }
 
@@ -137,7 +148,7 @@ while ($true) {
         $ConsecutiveFails = 0
     } else {
         $ConsecutiveFails++
-        Write-WatchdogLog "[ALERT] fail #$ConsecutiveFails -> local=$localOk cloudflared=$cfOk public=$publicOk"
+        Write-WatchdogLog "[ALERT] fail #$ConsecutiveFails -> local=$localOk tunnel($TunnelProvider)=$cfOk public=$publicOk"
 
         if ($Once -or (-not $localOk) -or (-not $cfOk) -or ($ConsecutiveFails -ge 2)) {
             Write-WatchdogLog "[HEAL] Running start.ps1 to restore services and update Amazon..."
