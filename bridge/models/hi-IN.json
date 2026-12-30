@@ -28,6 +28,54 @@
           "samples": []
         },
         {
+          "name": "StatusIntent",
+          "slots": [
+            {
+              "name": "task_id",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            },
+            {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            }
+          ],
+          "samples": [
+            "स्थिति",
+            "स्टेटस",
+            "कार्य {task_id} की स्थिति",
+            "प्रोजेक्ट {project} की स्थिति",
+            "{project} की स्थिति",
+            "{project} {agent} की स्थिति"
+          ]
+        },
+        {
+          "name": "CancelTaskIntent",
+          "slots": [
+            {
+              "name": "task_id",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            },
+            {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            }
+          ],
+          "samples": [
+            "कार्य {task_id} रद्द करें",
+            "प्रोजेक्ट {project} रद्द करें",
+            "{project} रद्द करें",
+            "{project} {agent} रद्द करें"
+          ]
+        },
+        {
           "name": "SelectProtocolIntent",
           "slots": [
             {

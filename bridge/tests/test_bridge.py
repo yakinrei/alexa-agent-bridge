@@ -24,7 +24,7 @@ if str(BRIDGE_DIR) not in sys.path:
 import alexa_security
 import sandbox
 import server
-from task_store import EventBus, TaskStore
+from task_store import EventBus, TaskScheduler, TaskStore
 from backends import get_backend
 from backends.base import TaskResult
 from i18n import SUPPORTED_ALEXA_LOCALES, extract_agent_override, load_locale, match_create_prefix, parse_command, t
@@ -556,7 +556,9 @@ class TestAllLocalesHttpSmoke(unittest.TestCase):
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         try:
-            with patch.object(server, "ALEXA_SKILL_ID", ""), patch.object(server, "VERIFY_ALEXA_SIGNATURE", False):
+            with patch.object(server, "ALEXA_SKILL_ID", ""), patch.object(
+                server, "VERIFY_ALEXA_SIGNATURE", False
+            ), patch.object(server, "REQUIRE_ALEXA_SKILL_ID", False):
                 for code in SUPPORTED_ALEXA_LOCALES:
                     _, loc = load_locale(code)
                     payload = {"request": {"type": "LaunchRequest", "locale": code}}
@@ -595,6 +597,221 @@ class TestAllLocalesHttpSmoke(unittest.TestCase):
                             "{command}",
                             f"Bare SearchQuery sample in {code}/{intent['name']}",
                         )
+
+
+class TestAlexaEndToEndAndConcurrency(unittest.TestCase):
+    def test_require_alexa_skill_id_fails_closed(self) -> None:
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(server, "ALEXA_SKILL_ID", ""), patch.object(
+                server, "VERIFY_ALEXA_SIGNATURE", False
+            ), patch.object(server, "REQUIRE_ALEXA_SKILL_ID", True):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/alexa",
+                    data=json.dumps({"request": {"type": "LaunchRequest", "locale": "en-US"}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 403)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_task_scheduler_global_cap_and_per_project_serialization(self) -> None:
+        scheduler = TaskScheduler(max_concurrent=2)
+        lock = threading.Lock()
+        active_now = 0
+        max_active = 0
+        active_per_proj: dict[str, int] = {}
+        proj_overlap = False
+        done_event = threading.Event()
+        finished = 0
+
+        def make_job(proj: str):
+            def _job():
+                nonlocal active_now, max_active, proj_overlap, finished
+                with lock:
+                    active_now += 1
+                    max_active = max(max_active, active_now)
+                    active_per_proj[proj] = active_per_proj.get(proj, 0) + 1
+                    if active_per_proj[proj] > 1:
+                        proj_overlap = True
+                time.sleep(0.08)
+                with lock:
+                    active_now -= 1
+                    active_per_proj[proj] -= 1
+                    finished += 1
+                    if finished == 4:
+                        done_event.set()
+            return _job
+
+        # 2 tasks on same project + 2 on distinct projects
+        self.assertTrue(scheduler.submit(1, "Arena", make_job("arena")))
+        self.assertFalse(scheduler.submit(2, "arena", make_job("arena")))
+        self.assertTrue(scheduler.submit(3, "Docs", make_job("docs")))
+        self.assertFalse(scheduler.submit(4, "Site", make_job("site")))
+
+        self.assertTrue(done_event.wait(timeout=5.0))
+        self.assertLessEqual(max_active, 2)
+        self.assertFalse(proj_overlap)
+        self.assertEqual(scheduler.active_count(), 0)
+        self.assertEqual(scheduler.queued_count(), 0)
+
+    def test_output_log_persisted_and_returned_only_on_detail_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            t_item = tmp_store.create_task(backend="dsh", project="Arena", task_text="run tests", origin="api")
+            tmp_store.finish_task(t_item["id"], "failed", error_class="agent_exit", error_message="exit 1", output_log="line 1\nboom")
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(server, "TASK_STORE", tmp_store), patch.object(server, "NOTIFY_SECRET", ""):
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/tasks", timeout=5) as resp:
+                        list_data = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(list_data["tasks"][0]["hasLog"])
+                    self.assertNotIn("outputLog", list_data["tasks"][0])
+
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/tasks/{t_item['id']}", timeout=5) as resp:
+                        detail_data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(detail_data["task"]["outputLog"], "line 1\nboom")
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_alexa_two_step_status_and_cancel_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            tmp_sched = TaskScheduler(max_concurrent=1)
+            gate = threading.Event()
+            started = threading.Event()
+
+            class SlowBackend:
+                name = "dsh"
+
+                def list_projects(self, overrides=None):
+                    return {"arena": str(Path(tmp))}
+
+                def resolve_project(self, project_name, overrides=None, default_target=""):
+                    return str(Path(tmp))
+
+                def run_task(self, **kwargs):
+                    started.set()
+                    should_cancel = kwargs.get("should_cancel")
+                    deadline = time.time() + 5.0
+                    while time.time() < deadline and not gate.is_set():
+                        if should_cancel and should_cancel():
+                            return TaskResult(ok=False, cancelled=True, error_class="cancelled", error="Cancelled", raw_output="stopped by user")
+                        time.sleep(0.02)
+                    return TaskResult(ok=True, summary="All checks passed", raw_output="ok output")
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+
+            def post_alexa(payload: dict) -> dict:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/alexa",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    return json.loads(resp.read().decode("utf-8"))
+
+            try:
+                with patch.object(server, "TASK_STORE", tmp_store), patch.object(
+                    server, "TASK_SCHEDULER", tmp_sched
+                ), patch.object(server, "ALEXA_SKILL_ID", "amzn1.ask.skill.test"), patch.object(
+                    server, "VERIFY_ALEXA_SIGNATURE", False
+                ), patch.object(server, "REQUIRE_ALEXA_SKILL_ID", True), patch.object(
+                    server, "_select_backend_for_project", return_value=SlowBackend()
+                ), patch.object(
+                    server, "_list_all_projects", return_value={"arena": str(Path(tmp))}
+                ), patch.object(
+                    server, "speak_via_voicemonkey"
+                ):
+                    app = {"application": {"applicationId": "amzn1.ask.skill.test"}}
+                    # Step 1: LaunchRequest
+                    r1 = post_alexa({"session": app, "request": {"type": "LaunchRequest", "locale": "pt-BR"}})
+                    self.assertFalse(r1["response"]["shouldEndSession"])
+
+                    # Step 2: SelectProtocolIntent -> Arena
+                    r2 = post_alexa({
+                        "session": {**app, "attributes": r1["sessionAttributes"]},
+                        "request": {
+                            "type": "IntentRequest",
+                            "locale": "pt-BR",
+                            "intent": {"name": "SelectProtocolIntent", "slots": {"project": {"value": "Arena"}}},
+                        },
+                    })
+                    self.assertEqual(r2["sessionAttributes"]["stage"], "awaiting_order")
+
+                    # Step 3: Order -> creates Task #1 and starts running
+                    r3 = post_alexa({
+                        "session": {**app, "attributes": r2["sessionAttributes"]},
+                        "request": {
+                            "type": "IntentRequest",
+                            "locale": "pt-BR",
+                            "intent": {"name": "SelectProtocolIntent", "slots": {"project": {"value": "rodar testes"}}},
+                        },
+                    })
+                    self.assertIn("Tarefa 1.", r3["response"]["outputSpeech"]["text"])
+                    self.assertTrue(started.wait(timeout=3.0))
+
+                    # Step 4: Bare StatusIntent -> reports running task
+                    r4 = post_alexa({
+                        "session": app,
+                        "request": {"type": "IntentRequest", "locale": "pt-BR", "intent": {"name": "StatusIntent", "slots": {}}},
+                    })
+                    self.assertIn("1", r4["response"]["outputSpeech"]["text"])
+
+                    # Step 5: StatusIntent by task_id
+                    r5 = post_alexa({
+                        "session": app,
+                        "request": {
+                            "type": "IntentRequest",
+                            "locale": "pt-BR",
+                            "intent": {"name": "StatusIntent", "slots": {"task_id": {"value": "1"}}},
+                        },
+                    })
+                    self.assertIn("Tarefa 1", r5["response"]["outputSpeech"]["text"])
+                    self.assertIn("em execução", r5["response"]["outputSpeech"]["text"])
+
+                    # Step 6: CancelTaskIntent by project
+                    r6 = post_alexa({
+                        "session": app,
+                        "request": {
+                            "type": "IntentRequest",
+                            "locale": "pt-BR",
+                            "intent": {"name": "CancelTaskIntent", "slots": {"project": {"value": "arena"}}},
+                        },
+                    })
+                    self.assertIn("cancelada", r6["response"]["outputSpeech"]["text"].lower())
+
+                    # Wait briefly for worker to observe cancellation and persist log
+                    deadline = time.time() + 3.0
+                    while time.time() < deadline:
+                        cur = tmp_store.get_task(1, include_log=True)
+                        if cur and cur["status"] == "cancelled":
+                            break
+                        time.sleep(0.05)
+                    final_task = tmp_store.get_task(1, include_log=True)
+                    self.assertEqual(final_task["status"], "cancelled")
+                    self.assertEqual(final_task["outputLog"], "stopped by user")
+            finally:
+                gate.set()
+                httpd.shutdown()
+                httpd.server_close()
 
 
 if __name__ == "__main__":

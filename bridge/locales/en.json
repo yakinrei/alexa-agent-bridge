@@ -2,10 +2,24 @@
   "card_title": "Alexa Agent Bridge",
   "invocation": "protocol",
   "no_space_script": false,
-  "prepositions": ["in", "on", "for"],
-  "carriers": ["protocol", "project", "process"],
-  "create_words": ["create", "new"],
-  "select_verbs": ["open", "start"],
+  "prepositions": [
+    "in",
+    "on",
+    "for"
+  ],
+  "carriers": [
+    "protocol",
+    "project",
+    "process"
+  ],
+  "create_words": [
+    "create",
+    "new"
+  ],
+  "select_verbs": [
+    "open",
+    "start"
+  ],
   "task_verbs": [
     "for",
     "run",
@@ -54,6 +68,40 @@
     "folder_error": "Could not create the folder for project {name}.",
     "goodbye": "Protocol complete. Awaiting new orders.",
     "help": "Say: project, the project name, and your order. Or say alpha, delta, gamma, or omega before the project.",
-    "test_voice": "Voice test from Alexa Agent Bridge via Voice Monkey."
+    "test_voice": "Voice test from Alexa Agent Bridge via Voice Monkey.",
+    "task_id_suffix": "Task {id}.",
+    "status_none": "No tasks recorded yet.",
+    "status_running": "{count} task running. Latest is task {id} on {project}.",
+    "status_task": "Task {id} on {project}: {status}. {detail}",
+    "status_not_found": "I could not find that task.",
+    "task_cancelled": "Task {id} on {project} cancelled.",
+    "cancel_not_found": "No active task found to cancel."
+  },
+  "status_samples": [
+    "status",
+    "what is the status",
+    "task status",
+    "status of task {task_id}",
+    "task {task_id} status",
+    "status of project {project}",
+    "status of {project}",
+    "status {project}",
+    "status {project} {agent}",
+    "how is {project}"
+  ],
+  "cancel_samples": [
+    "cancel task {task_id}",
+    "stop task {task_id}",
+    "cancel project {project}",
+    "cancel {project}",
+    "cancel {project} {agent}",
+    "stop {project}"
+  ],
+  "status_labels": {
+    "queued": "queued",
+    "running": "running",
+    "done": "done",
+    "failed": "failed",
+    "cancelled": "cancelled"
   }
 }

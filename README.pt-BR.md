@@ -38,9 +38,11 @@ Veja os detalhes em [CHANGELOG.md](CHANGELOG.md):
   - O `config.json` compartilhado controla pausa (`enabled`), horário silencioso (`quietHours`) e apelidos (`projectAliases`) para todos os agentes.
   - Execuções iniciadas pela Alexa marcam `ALEXA_BRIDGE_ORIGIN=1` (ou `[Origin: Alexa | ...]`) para nunca tocar anúncio duplicado.
   - O pacote `alexa-remote2` e o cookie da Amazon ficam **fora do repositório** em `%USERPROFILE%\.alexa-agent-bridge\local-tts` — mantendo o plugin com **zero dependências**.
-- **Core de orquestração em tempo real (v1.3 — desacoplado da Alexa):**
-  - **Fila persistente em SQLite** (`bridge/task_store.py`, modo WAL) com IDs sequenciais (`#1, #2...`), estados (`queued` / `running` / `done` / `failed` / `cancelled`), heartbeat para tarefas de até **24h (`86400s`)**, recuperação após reinício e classificação estruturada de erros.
-  - **UI de monitoração em tempo real** em `http://127.0.0.1:8787/ui` via **Server-Sent Events (`GET /events`)** + API REST local (`GET/POST /tasks`, `GET /tasks/<id>`, `POST /tasks/<id>/cancel`) — tudo bloqueado externamente via proxy sem `NOTIFY_SECRET`.
+- **Core de orquestração em tempo real (v1.3–v1.4 — desacoplado da Alexa):**
+  - **Fila persistente em SQLite** (`bridge/task_store.py`, modo WAL) com IDs sequenciais (`#1, #2...`), estados (`queued` / `running` / `done` / `failed` / `cancelled`), timeout padrão de **7 dias (`604800s`)** com heartbeat de 15s, recuperação após reinício e classificação estruturada de erros.
+  - **Controle de concorrência (`TaskScheduler`):** limite global `MAX_CONCURRENT_TASKS` (padrão `2`) + máximo de **1 tarefa ativa por projeto** (a segunda fica `queued` e começa automaticamente ao término da primeira).
+  - **Intents de voz para status e cancelamento** nos 13 locales (`StatusIntent`, `CancelTaskIntent`): *"qual o status?"*, *"status do Arena"*, *"status da tarefa 6"*, *"cancelar Arena"*, *"cancelar tarefa 6"*, além de anunciar `"Tarefa N."` ao iniciar.
+  - **UI de monitoração em tempo real** em `http://127.0.0.1:8787/ui` (seletor dos 13 idiomas + modal de **Log** por tarefa com botão Copiar) via **Server-Sent Events (`GET /events`)** + API REST local (`GET/POST /tasks`, `GET /tasks/<id>`, `POST /tasks/<id>/cancel`) — tudo bloqueado externamente via proxy sem `NOTIFY_SECRET`.
   - **Cancelamento real da árvore de processos** via `subprocess.Popen` (`taskkill /T /F` no Windows / process group no POSIX) e **sandbox pragmático de CLI** (`bridge/sandbox.py`: confinamento de `cwd` em `PROJECTS_BASE_DIR` + remoção de segredos do bridge do ambiente filho; não substitui VM/container do SO).
 - **Auto-cura em 2 camadas (invisível, sem janelas piscando):**
   - `server.py` (`AUTO_HEAL_ON_ERROR=true`): recarrega `.env`/projetos **1x** e repete o comando **1x** em erro.
@@ -67,7 +69,7 @@ Veja os detalhes em [CHANGELOG.md](CHANGELOG.md):
 - **Migração do `alexa-protocol-notifier` antigo:** desative ou desinstale o plugin antigo depois de ativar o `alexa-agent-bridge` para evitar avisos duplicados.
 - **Segurança (v1.2 — fail-closed por padrão):**
   - Verificação criptográfica das requisições `/alexa` em [bridge/alexa_security.py](bridge/alexa_security.py): validação estrita de `SignatureCertChainUrl` contra SSRF (`https`, `s3.amazonaws.com`, porta `443`, path `/echo.api/` normalizado, sem redirecionamentos), cadeia X.509 e raiz confiável, SAN `echo-api.amazon.com`, assinatura `Signature-256` (RSA-SHA256) / `Signature` (RSA-SHA1) sobre o corpo bruto e janela de ±150s em `request.timestamp` (`pip install -r bridge/requirements-security.txt`).
-  - Validação de `ALEXA_SKILL_ID` em tempo constante (`hmac.compare_digest`).
+  - Validação de `ALEXA_SKILL_ID` em tempo constante (`hmac.compare_digest`), **fail-closed por padrão** (`REQUIRE_ALEXA_SKILL_ID=true` retorna `HTTP 403` se vazio).
   - Proteção contra loopback falso via proxy reverso em `/notify` e `/test-voice`: requisições com cabeçalhos de encaminhamento (`X-Forwarded-For`, `Tailscale-Funnel-Request`, `CF-Connecting-IP`, etc.) são bloqueadas sem `NOTIFY_SECRET`.
   - Nunca versione `.env`, `config.json`, `alexa-cookie.json`, logs ou `state/`.
 

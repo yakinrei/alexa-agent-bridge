@@ -38,9 +38,11 @@ See [CHANGELOG.md](CHANGELOG.md) for full details:
   - Shared `config.json` controls pause (`enabled`), `quietHours`, and spoken `projectAliases` across all agents.
   - Runs started via Alexa set `ALEXA_BRIDGE_ORIGIN=1` (or `[Origin: Alexa | ...]`) so completion hooks never double-announce.
   - Optional `alexa-remote2` runtime + Amazon cookie live **outside the repo** in `%USERPROFILE%\.alexa-agent-bridge\local-tts` — keeping this repository **zero-dependency**.
-- **Real-time orchestration core (v1.3 — decoupled from Alexa):**
-  - Persistent **SQLite task ledger** (`bridge/task_store.py`, WAL mode) with sequential IDs (`#1, #2...`), durable statuses (`queued` / `running` / `done` / `failed` / `cancelled`), 24h-ready heartbeat (`86400s`), restart recovery, and structured error classification.
-  - **Real-time monitoring UI** at `http://127.0.0.1:8787/ui` powered by **Server-Sent Events (`GET /events`)** + local REST API (`GET/POST /tasks`, `GET /tasks/<id>`, `POST /tasks/<id>/cancel`) — all blocked externally through proxies without `NOTIFY_SECRET`.
+- **Real-time orchestration core (v1.3–v1.4 — decoupled from Alexa):**
+  - Persistent **SQLite task ledger** (`bridge/task_store.py`, WAL mode) with sequential IDs (`#1, #2...`), durable statuses (`queued` / `running` / `done` / `failed` / `cancelled`), 7-day default timeout (`604800s`) with 15s heartbeat, restart recovery, and structured error classification.
+  - **Concurrency limiter (`TaskScheduler`):** `MAX_CONCURRENT_TASKS` global limit (default `2`) + max **1 active task per project** (second order stays `queued` and starts automatically).
+  - **Voice status & cancel intents** in all 13 locales (`StatusIntent`, `CancelTaskIntent`): *"status"*, *"status of Arena"*, *"status of task 6"*, *"cancel Arena"*, *"cancel task 6"*, plus `"Task N."` spoken when a task starts.
+  - **Real-time monitoring UI** at `http://127.0.0.1:8787/ui` (13-locale language switcher + per-task **Log** viewer modal with Copy button) powered by **Server-Sent Events (`GET /events`)** + local REST API (`GET/POST /tasks`, `GET /tasks/<id>`, `POST /tasks/<id>/cancel`) — all blocked externally through proxies without `NOTIFY_SECRET`.
   - **Real process-tree cancellation** via `subprocess.Popen` (`taskkill /T /F` on Windows, process-group kill on POSIX) and **pragmatic CLI sandbox guardrails** (`bridge/sandbox.py`: `cwd` confinement inside `PROJECTS_BASE_DIR` + bridge-secret env scrubbing; note this is not an OS VM/container).
 - **Two-layer invisible auto-heal (no flashing windows):**
   - `server.py` (`AUTO_HEAL_ON_ERROR=true`): reloads `.env`/projects once and retries failed tasks once.
@@ -67,7 +69,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full details:
 - **Migrating from standalone `alexa-protocol-notifier`:** disable or uninstall the old plugin after enabling `alexa-agent-bridge` to avoid duplicate announcements.
 - **Security (v1.2 — fail-closed by default):**
   - Cryptographic verification of inbound `/alexa` requests via [bridge/alexa_security.py](bridge/alexa_security.py): strict `SignatureCertChainUrl` SSRF checks (`https`, `s3.amazonaws.com`, port `443`, normalized `/echo.api/` path, no redirects), X.509 chain & root CA trust validation, `echo-api.amazon.com` SAN check, `Signature-256` (RSA-SHA256) / legacy `Signature` (RSA-SHA1) verification over raw POST bytes, and ±150s `request.timestamp` replay protection (`pip install -r bridge/requirements-security.txt`).
-  - Constant-time `ALEXA_SKILL_ID` enforcement (`hmac.compare_digest`).
+  - Constant-time `ALEXA_SKILL_ID` enforcement (`hmac.compare_digest`), **fail-closed by default** (`REQUIRE_ALEXA_SKILL_ID=true` returns `HTTP 403` when empty).
   - Reverse-proxy loopback hardening on `/notify` and `/test-voice`: requests carrying forwarding headers (`X-Forwarded-For`, `Tailscale-Funnel-Request`, `CF-Connecting-IP`, etc.) are rejected unless authenticated with `NOTIFY_SECRET`.
   - Never commit `.env`, `config.json`, `alexa-cookie.json`, logs, or state files.
 

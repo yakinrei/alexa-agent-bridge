@@ -2,6 +2,18 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.4 Concurrency Limiter, Voice Status/Cancel, Per-Task Logs & CI
+
+### Orchestration & Concurrency
+- **Concurrency scheduler (`TaskScheduler` in `bridge/task_store.py`):** enforces `MAX_CONCURRENT_TASKS` globally (default `2`) and max **1 active task per project**; additional orders remain `queued` and start automatically when the previous task finishes or is cancelled.
+- **Voice `StatusIntent` & `CancelTaskIntent` (all 13 Alexa locales):** ask *"status"*, *"status of Arena"*, *"status of task 6"*, *"cancel Arena"*, or *"cancel task 6"*. Starting speech now appends `"Task N."` (`task_id_suffix`) so you always have the numeric task ID.
+- **Per-task execution logs (`output_log`):** CLI `stdout`/`stderr` tail (capped at 64 KB) is stored in SQLite (with automatic `ALTER TABLE` migration for v1.3 DBs), returned on `GET /tasks/<id>` (`include_log=True`), omitted from `GET /tasks` list (`hasLog: true/false`), and viewable in a localized dark monospace modal with a **Copy** button in `/ui`.
+
+### Security & Quality
+- **Strict `ALEXA_SKILL_ID` enforcement:** `REQUIRE_ALEXA_SKILL_ID` defaults to `VERIFY_ALEXA_SIGNATURE` (`true` in production), so an empty `ALEXA_SKILL_ID` fails closed (`HTTP 403`) instead of accepting any signed Alexa skill.
+- **End-to-end integration tests & GitHub Actions CI (`.github/workflows/ci.yml`):** added `TestAlexaEndToEndAndConcurrency` covering the 2-step Alexa flow → SQLite → `StatusIntent` → `CancelTaskIntent` → log persistence, `TaskScheduler` serialization/cap, and strict `403` enforcement; matrix runs Python 3.12 + Node 22 checks (including inline UI `<script>` syntax) on Ubuntu, Windows, and macOS.
+- **Default 7-day timeout (`604800s`):** raised `POLL_TIMEOUT_SECONDS` and `CLI_TIMEOUT_SECONDS` defaults to 1 week (zero LLM token / cloud cost from idle local polling/heartbeats).
+
 ## 2026-12-30 — v1.3 Real-Time Core (SQLite + SSE), Monitoring UI & Sandbox Guardrails
 
 ### Orchestration Core (decoupled from Alexa)

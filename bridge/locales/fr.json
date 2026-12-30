@@ -2,10 +2,26 @@
   "card_title": "Alexa Agent Bridge",
   "invocation": "protocole",
   "no_space_script": false,
-  "prepositions": ["dans", "sur", "pour"],
-  "carriers": ["protocole", "projet", "processus"],
-  "create_words": ["créer", "creer", "nouveau"],
-  "select_verbs": ["ouvrir", "démarrer", "lancer"],
+  "prepositions": [
+    "dans",
+    "sur",
+    "pour"
+  ],
+  "carriers": [
+    "protocole",
+    "projet",
+    "processus"
+  ],
+  "create_words": [
+    "créer",
+    "creer",
+    "nouveau"
+  ],
+  "select_verbs": [
+    "ouvrir",
+    "démarrer",
+    "lancer"
+  ],
   "task_verbs": [
     "pour",
     "exécuter",
@@ -43,6 +59,34 @@
     "folder_error": "Impossible de créer le dossier du projet {name}.",
     "goodbye": "Protocole terminé. En attente de nouveaux ordres.",
     "help": "Dites : projet, le nom du projet, puis votre ordre. Ou créer, nom et tâche.",
-    "test_voice": "Test audio d'Alexa Agent Bridge via Voice Monkey."
+    "test_voice": "Test audio d'Alexa Agent Bridge via Voice Monkey.",
+    "task_id_suffix": "Tâche {id}.",
+    "status_none": "Aucune tâche enregistrée.",
+    "status_running": "{count} tâche en cours. La plus récente est la tâche {id} sur {project}.",
+    "status_task": "Tâche {id} sur {project} : {status}. {detail}",
+    "status_not_found": "Tâche introuvable.",
+    "task_cancelled": "Tâche {id} sur {project} annulée.",
+    "cancel_not_found": "Aucune tâche active à annuler."
+  },
+  "status_samples": [
+    "statut",
+    "statut de la tâche {task_id}",
+    "statut du projet {project}",
+    "statut {project}",
+    "statut {project} {agent}"
+  ],
+  "cancel_samples": [
+    "annuler la tâche {task_id}",
+    "arrêter la tâche {task_id}",
+    "annuler le projet {project}",
+    "annuler {project}",
+    "annuler {project} {agent}"
+  ],
+  "status_labels": {
+    "queued": "en file",
+    "running": "en cours",
+    "done": "terminée",
+    "failed": "échouée",
+    "cancelled": "annulée"
   }
 }

@@ -2,10 +2,23 @@
   "card_title": "Alexa Agent Bridge",
   "invocation": "प्रोटोकॉल",
   "no_space_script": false,
-  "prepositions": ["में", "के लिए"],
-  "carriers": ["प्रोटोकॉल", "प्रोजेक्ट", "प्रोसेस"],
-  "create_words": ["बनाओ", "नया"],
-  "select_verbs": ["खोलो", "शुरू"],
+  "prepositions": [
+    "में",
+    "के लिए"
+  ],
+  "carriers": [
+    "प्रोटोकॉल",
+    "प्रोजेक्ट",
+    "प्रोसेस"
+  ],
+  "create_words": [
+    "बनाओ",
+    "नया"
+  ],
+  "select_verbs": [
+    "खोलो",
+    "शुरू"
+  ],
   "task_verbs": [
     "चेक",
     "जांच",
@@ -33,6 +46,34 @@
     "folder_error": "प्रोजेक्ट {name} का फ़ोल्डर नहीं बन सका।",
     "goodbye": "प्रोटोकॉल समाप्त। नए आदेश की प्रतीक्षा है।",
     "help": "बोलें: प्रोजेक्ट, प्रोजेक्ट का नाम, और आदेश।",
-    "test_voice": "Voice Monkey द्वारा Alexa Agent Bridge का ऑडियो परीक्षण।"
+    "test_voice": "Voice Monkey द्वारा Alexa Agent Bridge का ऑडियो परीक्षण।",
+    "task_id_suffix": "कार्य {id}।",
+    "status_none": "अभी कोई कार्य दर्ज नहीं है।",
+    "status_running": "{count} कार्य चल रहा है। नवीनतम {project} पर कार्य {id} है।",
+    "status_task": "{project} पर कार्य {id}: {status}। {detail}",
+    "status_not_found": "वह कार्य नहीं मिला।",
+    "task_cancelled": "{project} पर कार्य {id} रद्द किया गया।",
+    "cancel_not_found": "रद्द करने के लिए कोई सक्रिय कार्य नहीं है।"
+  },
+  "status_samples": [
+    "स्थिति",
+    "स्टेटस",
+    "कार्य {task_id} की स्थिति",
+    "प्रोजेक्ट {project} की स्थिति",
+    "{project} की स्थिति",
+    "{project} {agent} की स्थिति"
+  ],
+  "cancel_samples": [
+    "कार्य {task_id} रद्द करें",
+    "प्रोजेक्ट {project} रद्द करें",
+    "{project} रद्द करें",
+    "{project} {agent} रद्द करें"
+  ],
+  "status_labels": {
+    "queued": "कतार में",
+    "running": "चल रहा है",
+    "done": "पूर्ण",
+    "failed": "विफल",
+    "cancelled": "रद्द"
   }
 }

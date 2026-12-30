@@ -93,10 +93,11 @@ class ClaudeCodeBackend(AgentBackend):
             return TaskResult(ok=False, error=str(exc), error_class=classify_error(str(exc)))
 
         if rc != 0:
-            detail = (stderr or stdout).strip()[:300]
-            log.error("[claude] Exit %s: %s", rc, detail)
+            detail = (stderr or stdout).strip()
+            log.error("[claude] Exit %s: %s", rc, detail[:300])
             err = f"claude exited with code {rc}: {detail[:160]}" if detail else f"claude exited with code {rc}"
-            return TaskResult(ok=False, error=err, error_class=classify_error(err))
+            combined = "\n".join(x for x in (stdout.strip(), stderr.strip()) if x)
+            return TaskResult(ok=False, error=err, error_class=classify_error(err), raw_output=combined)
 
         summary = summarize_for_speech(stdout, max_chars=280)
         return TaskResult(ok=True, summary=summary, raw_output=stdout)

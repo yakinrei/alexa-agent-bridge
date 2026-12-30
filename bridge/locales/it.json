@@ -2,10 +2,27 @@
   "card_title": "Alexa Agent Bridge",
   "invocation": "protocollo",
   "no_space_script": false,
-  "prepositions": ["nel", "nella", "in", "su"],
-  "carriers": ["protocollo", "progetto", "processo"],
-  "create_words": ["crea", "creare", "nuovo"],
-  "select_verbs": ["apri", "avvia", "inizia"],
+  "prepositions": [
+    "nel",
+    "nella",
+    "in",
+    "su"
+  ],
+  "carriers": [
+    "protocollo",
+    "progetto",
+    "processo"
+  ],
+  "create_words": [
+    "crea",
+    "creare",
+    "nuovo"
+  ],
+  "select_verbs": [
+    "apri",
+    "avvia",
+    "inizia"
+  ],
   "task_verbs": [
     "per",
     "esegui",
@@ -43,6 +60,33 @@
     "folder_error": "Impossibile creare la cartella per il progetto {name}.",
     "goodbye": "Protocollo completato. In attesa di nuovi ordini.",
     "help": "Di': progetto, nome del progetto e l'ordine. Oppure crea, nome e attività.",
-    "test_voice": "Test audio di Alexa Agent Bridge tramite Voice Monkey."
+    "test_voice": "Test audio di Alexa Agent Bridge tramite Voice Monkey.",
+    "task_id_suffix": "Attività {id}.",
+    "status_none": "Nessuna attività registrata.",
+    "status_running": "{count} attività in corso. L'ultima è la {id} su {project}.",
+    "status_task": "Attività {id} su {project}: {status}. {detail}",
+    "status_not_found": "Attività non trovata.",
+    "task_cancelled": "Attività {id} su {project} annullata.",
+    "cancel_not_found": "Nessuna attività attiva da annullare."
+  },
+  "status_samples": [
+    "stato",
+    "stato attività {task_id}",
+    "stato progetto {project}",
+    "stato {project}",
+    "stato {project} {agent}"
+  ],
+  "cancel_samples": [
+    "annulla attività {task_id}",
+    "annulla progetto {project}",
+    "annulla {project}",
+    "annulla {project} {agent}"
+  ],
+  "status_labels": {
+    "queued": "in coda",
+    "running": "in corso",
+    "done": "completata",
+    "failed": "fallita",
+    "cancelled": "annullata"
   }
 }

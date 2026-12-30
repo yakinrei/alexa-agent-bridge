@@ -2,10 +2,26 @@
   "card_title": "Alexa Agent Bridge",
   "invocation": "protocolo",
   "no_space_script": false,
-  "prepositions": ["no", "na", "em", "do", "da"],
-  "carriers": ["protocolo", "projeto", "processo"],
-  "create_words": ["criar", "novo"],
-  "select_verbs": ["abrir", "iniciar"],
+  "prepositions": [
+    "no",
+    "na",
+    "em",
+    "do",
+    "da"
+  ],
+  "carriers": [
+    "protocolo",
+    "projeto",
+    "processo"
+  ],
+  "create_words": [
+    "criar",
+    "novo"
+  ],
+  "select_verbs": [
+    "abrir",
+    "iniciar"
+  ],
   "task_verbs": [
     "para",
     "executar",
@@ -66,6 +82,42 @@
     "folder_error": "Não consegui criar a pasta do projeto {name}.",
     "goodbye": "Protocolo concluído. Aguardando novas ordens.",
     "help": "Diga: protocolo, o nome do projeto, e a ordem. Ou fale alfa, delta, gama ou ômega antes do projeto.",
-    "test_voice": "Teste de áudio do Alexa Agent Bridge via Voice Monkey."
+    "test_voice": "Teste de áudio do Alexa Agent Bridge via Voice Monkey.",
+    "task_id_suffix": "Tarefa {id}.",
+    "status_none": "Nenhuma tarefa registrada ainda.",
+    "status_running": "Há {count} tarefa em execução. A mais recente é a tarefa {id} em {project}.",
+    "status_task": "Tarefa {id} em {project}: {status}. {detail}",
+    "status_not_found": "Não encontrei essa tarefa.",
+    "task_cancelled": "Tarefa {id} em {project} cancelada.",
+    "cancel_not_found": "Não encontrei tarefa ativa para cancelar."
+  },
+  "status_samples": [
+    "status",
+    "qual o status",
+    "status das tarefas",
+    "status da tarefa {task_id}",
+    "qual o status da tarefa {task_id}",
+    "status do projeto {project}",
+    "status de {project}",
+    "status {project}",
+    "status {project} {agent}",
+    "como esta {project}",
+    "como está {project}"
+  ],
+  "cancel_samples": [
+    "cancelar tarefa {task_id}",
+    "cancela a tarefa {task_id}",
+    "parar tarefa {task_id}",
+    "cancelar projeto {project}",
+    "cancelar {project}",
+    "cancelar {project} {agent}",
+    "parar {project}"
+  ],
+  "status_labels": {
+    "queued": "na fila",
+    "running": "em execução",
+    "done": "concluída",
+    "failed": "falhou",
+    "cancelled": "cancelada"
   }
 }

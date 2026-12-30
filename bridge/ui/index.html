@@ -97,6 +97,30 @@
     button.primary:hover { background: #0369a1; }
     button.danger { background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.45); color: #fca5a5; padding: 4px 10px; font-size: 12px; }
     button.danger:hover { background: rgba(239,68,68,.24); }
+    button.ghost { background: rgba(148,163,184,.12); border-color: rgba(148,163,184,.35); color: var(--text); padding: 4px 10px; font-size: 12px; }
+    button.ghost:hover { border-color: var(--accent); color: #bfe9ff; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2,6,23,.78);
+      display: none; align-items: center; justify-content: center; padding: 20px; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: min(920px, 100%); max-height: 85vh; display: flex; flex-direction: column;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    }
+    .modal-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border); background: #0e1420;
+    }
+    .modal-body {
+      padding: 14px 16px; overflow: auto; flex: 1;
+    }
+    .log-pre {
+      margin: 0; padding: 12px; border-radius: 8px; background: #070b12;
+      border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #dbeafe;
+    }
     .new-task {
       display: none;
       margin-bottom: 16px;
@@ -217,6 +241,21 @@
     </div>
   </main>
 
+  <div id="log-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-head">
+        <strong id="log-modal-title">Log</strong>
+        <div style="display:flex;gap:8px;">
+          <button id="log-copy-btn" class="ghost">Copiar</button>
+          <button id="log-close-btn" class="ghost">Fechar</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <pre id="log-modal-content" class="log-pre"></pre>
+      </div>
+    </div>
+  </div>
+
   <script>
     const SUPPORTED_LOCALES = [
       ['pt-BR', 'Português (BR)'],
@@ -246,6 +285,7 @@
         searchPh: 'Filtrar projeto, agente ou ordem…',
         empty: 'Nenhuma tarefa registrada ainda.',
         cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Ordem', errorWord: 'erro',
+        log: 'Log', logTitle: 'Log da tarefa', logEmpty: 'Nenhum log de execução capturado para esta tarefa.', close: 'Fechar', copy: 'Copiar', copied: 'Copiado!',
         all: 'Todas',
         kpis: { running: 'Em execução', queued: 'Na fila', done: 'Concluídas', failed: 'Falhas', cancelled: 'Canceladas', total: 'Total' },
         filters: { running: 'Rodando', queued: 'Na fila', done: 'Concluídas', failed: 'Falhas', cancelled: 'Canceladas' },
@@ -262,6 +302,7 @@
         searchPh: 'Filter project, agent, or task…',
         empty: 'No tasks recorded yet.',
         cancel: 'Cancel', cancelling: 'Cancelling…', orderPrefix: 'Task', errorWord: 'error',
+        log: 'Log', logTitle: 'Task log', logEmpty: 'No execution log captured for this task.', close: 'Close', copy: 'Copy', copied: 'Copied!',
         all: 'All',
         kpis: { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', total: 'Total' },
         filters: { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' },
@@ -278,6 +319,7 @@
         searchPh: 'Filtrar proyecto, agente u orden…',
         empty: 'Aún no hay tareas registradas.',
         cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Orden', errorWord: 'error',
+        log: 'Log', logTitle: 'Registro de tarea', logEmpty: 'No se capturó ningún registro de ejecución para esta tarea.', close: 'Cerrar', copy: 'Copiar', copied: '¡Copiado!',
         all: 'Todas',
         kpis: { running: 'En ejecución', queued: 'En cola', done: 'Completadas', failed: 'Fallidas', cancelled: 'Canceladas', total: 'Total' },
         filters: { running: 'Ejecutando', queued: 'En cola', done: 'Completadas', failed: 'Fallidas', cancelled: 'Canceladas' },
@@ -294,6 +336,7 @@
         searchPh: 'Filtrer projet, agent ou tâche…',
         empty: 'Aucune tâche enregistrée.',
         cancel: 'Annuler', cancelling: 'Annulation…', orderPrefix: 'Tâche', errorWord: 'erreur',
+        log: 'Journal', logTitle: 'Journal de la tâche', logEmpty: 'Aucun journal capturé pour cette tâche.', close: 'Fermer', copy: 'Copier', copied: 'Copié !',
         all: 'Toutes',
         kpis: { running: 'En cours', queued: 'En file', done: 'Terminées', failed: 'Échouées', cancelled: 'Annulées', total: 'Total' },
         filters: { running: 'En cours', queued: 'En file', done: 'Terminées', failed: 'Échouées', cancelled: 'Annulées' },
@@ -310,6 +353,7 @@
         searchPh: 'Projekt, Agent oder Aufgabe filtern…',
         empty: 'Noch keine Aufgaben vorhanden.',
         cancel: 'Abbrechen', cancelling: 'Abbruch…', orderPrefix: 'Aufgabe', errorWord: 'Fehler',
+        log: 'Log', logTitle: 'Aufgaben-Log', logEmpty: 'Kein Ausführungs-Log für diese Aufgabe erfasst.', close: 'Schließen', copy: 'Kopieren', copied: 'Kopiert!',
         all: 'Alle',
         kpis: { running: 'Läuft', queued: 'Warteschlange', done: 'Fertig', failed: 'Fehler', cancelled: 'Abgebrochen', total: 'Gesamt' },
         filters: { running: 'Läuft', queued: 'Wartend', done: 'Fertig', failed: 'Fehler', cancelled: 'Abgebrochen' },
@@ -326,6 +370,7 @@
         searchPh: 'Filtra progetto, agente o attività…',
         empty: 'Nessuna attività registrata.',
         cancel: 'Annulla', cancelling: 'Annullamento…', orderPrefix: 'Attività', errorWord: 'errore',
+        log: 'Log', logTitle: 'Log attività', logEmpty: 'Nessun log di esecuzione acquisito per questa attività.', close: 'Chiudi', copy: 'Copia', copied: 'Copiato!',
         all: 'Tutte',
         kpis: { running: 'In corso', queued: 'In coda', done: 'Completate', failed: 'Fallite', cancelled: 'Annullate', total: 'Totale' },
         filters: { running: 'In corso', queued: 'In coda', done: 'Completate', failed: 'Fallite', cancelled: 'Annullate' },
@@ -342,6 +387,7 @@
         searchPh: 'Filter project, agent of taak…',
         empty: 'Nog geen taken vastgelegd.',
         cancel: 'Annuleren', cancelling: 'Annuleren…', orderPrefix: 'Taak', errorWord: 'fout',
+        log: 'Log', logTitle: 'Taaklog', logEmpty: 'Geen uitvoeringslog vastgelegd voor deze taak.', close: 'Sluiten', copy: 'Kopiëren', copied: 'Gekopieerd!',
         all: 'Alle',
         kpis: { running: 'Actief', queued: 'Wachtrij', done: 'Klaar', failed: 'Mislukt', cancelled: 'Geannuleerd', total: 'Totaal' },
         filters: { running: 'Actief', queued: 'Wachtrij', done: 'Klaar', failed: 'Mislukt', cancelled: 'Geannuleerd' },
@@ -358,6 +404,7 @@
         searchPh: 'プロジェクト・エージェント・指示で絞り込み…',
         empty: 'まだタスクはありません。',
         cancel: 'キャンセル', cancelling: 'キャンセル中…', orderPrefix: '指示', errorWord: 'エラー',
+        log: 'ログ', logTitle: 'タスクログ', logEmpty: 'このタスクの実行ログはありません。', close: '閉じる', copy: 'コピー', copied: 'コピーしました',
         all: 'すべて',
         kpis: { running: '実行中', queued: '待機中', done: '完了', failed: '失敗', cancelled: 'キャンセル', total: '合計' },
         filters: { running: '実行中', queued: '待機中', done: '完了', failed: '失敗', cancelled: 'キャンセル' },
@@ -374,6 +421,7 @@
         searchPh: 'प्रोजेक्ट, एजेंट या निर्देश फ़िल्टर करें…',
         empty: 'अभी कोई कार्य दर्ज नहीं है।',
         cancel: 'रद्द करें', cancelling: 'रद्द हो रहा है…', orderPrefix: 'निर्देश', errorWord: 'त्रुटि',
+        log: 'लॉग', logTitle: 'कार्य लॉग', logEmpty: 'इस कार्य के लिए कोई निष्पादन लॉग उपलब्ध नहीं है।', close: 'बंद करें', copy: 'कॉपी करें', copied: 'कॉपी हो गया!',
         all: 'सभी',
         kpis: { running: 'चल रहा है', queued: 'कतार में', done: 'पूर्ण', failed: 'विफल', cancelled: 'रद्द', total: 'कुल' },
         filters: { running: 'चल रहा है', queued: 'कतार में', done: 'पूर्ण', failed: 'विफल', cancelled: 'रद्द' },
@@ -421,6 +469,8 @@
       document.getElementById('th-detail').textContent = d.detail;
       document.getElementById('th-action').textContent = d.action;
       document.getElementById('empty').textContent = d.empty;
+      document.getElementById('log-close-btn').textContent = d.close;
+      document.getElementById('log-copy-btn').textContent = d.copy;
       for (const k of ['running', 'queued', 'done', 'failed', 'cancelled', 'total']) {
         document.getElementById(`lbl-${k}`).textContent = d.kpis[k];
       }
@@ -518,7 +568,13 @@
             </td>
             <td class="mono" style="white-space:nowrap;">${fmtDuration(t)}</td>
             <td>${detail}${subTask}</td>
-            <td>${canCancel ? `<button class="danger" onclick="cancelTask(${t.id})">${esc(d.cancel)}</button>` : '<span class="muted">—</span>'}</td>
+            <td>
+              <div class="actions">
+                ${(t.hasLog || t.errorMessage) ? `<button class="ghost" onclick="openTaskLog(${t.id})">${esc(d.log)}</button>` : ''}
+                ${canCancel ? `<button class="danger" onclick="cancelTask(${t.id})">${esc(d.cancel)}</button>` : ''}
+                ${(!t.hasLog && !t.errorMessage && !canCancel) ? '<span class="muted">—</span>' : ''}
+              </div>
+            </td>
           </tr>
         `;
       }).join('');
@@ -538,6 +594,56 @@
       await fetch(`/tasks/${id}/cancel`, { method: 'POST' });
     }
     window.cancelTask = cancelTask;
+
+    async function openTaskLog(id) {
+      const d = getDict();
+      const modal = document.getElementById('log-modal');
+      const title = document.getElementById('log-modal-title');
+      const content = document.getElementById('log-modal-content');
+      const copyBtn = document.getElementById('log-copy-btn');
+      title.textContent = `${d.logTitle} #${id}`;
+      copyBtn.textContent = d.copy;
+      content.textContent = '…';
+      modal.classList.add('open');
+      try {
+        const resp = await fetch(`/tasks/${id}`);
+        if (!resp.ok) {
+          content.textContent = `HTTP ${resp.status}`;
+          return;
+        }
+        const data = await resp.json();
+        const task = data.task || {};
+        const parts = [];
+        if (task.errorMessage) {
+          parts.push(`[${task.errorClass || d.errorWord}] ${task.errorMessage}`);
+        }
+        if (task.outputLog) {
+          parts.push(task.outputLog);
+        }
+        content.textContent = parts.length ? parts.join('\n\n') : d.logEmpty;
+      } catch (err) {
+        content.textContent = String(err || d.logEmpty);
+      }
+    }
+    window.openTaskLog = openTaskLog;
+
+    function closeTaskLog() {
+      document.getElementById('log-modal').classList.remove('open');
+    }
+    document.getElementById('log-close-btn').addEventListener('click', closeTaskLog);
+    document.getElementById('log-modal').addEventListener('click', (e) => {
+      if (e.target && e.target.id === 'log-modal') closeTaskLog();
+    });
+    document.getElementById('log-copy-btn').addEventListener('click', async () => {
+      const d = getDict();
+      const text = document.getElementById('log-modal-content').textContent || '';
+      const btn = document.getElementById('log-copy-btn');
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = d.copied;
+        setTimeout(() => { btn.textContent = getDict().copy; }, 1500);
+      } catch {}
+    });
 
     function connectSSE() {
       const dot = document.getElementById('sse-dot');

@@ -28,6 +28,53 @@
           "samples": []
         },
         {
+          "name": "StatusIntent",
+          "slots": [
+            {
+              "name": "task_id",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            },
+            {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            }
+          ],
+          "samples": [
+            "stato",
+            "stato attività {task_id}",
+            "stato progetto {project}",
+            "stato {project}",
+            "stato {project} {agent}"
+          ]
+        },
+        {
+          "name": "CancelTaskIntent",
+          "slots": [
+            {
+              "name": "task_id",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            },
+            {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            }
+          ],
+          "samples": [
+            "annulla attività {task_id}",
+            "annulla progetto {project}",
+            "annulla {project}",
+            "annulla {project} {agent}"
+          ]
+        },
+        {
           "name": "SelectProtocolIntent",
           "slots": [
             {

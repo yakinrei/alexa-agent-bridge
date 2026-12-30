@@ -2,10 +2,24 @@
   "card_title": "Alexa Agent Bridge",
   "invocation": "protocolo",
   "no_space_script": false,
-  "prepositions": ["en", "del", "al"],
-  "carriers": ["protocolo", "proyecto", "proceso"],
-  "create_words": ["crear", "nuevo"],
-  "select_verbs": ["abrir", "iniciar"],
+  "prepositions": [
+    "en",
+    "del",
+    "al"
+  ],
+  "carriers": [
+    "protocolo",
+    "proyecto",
+    "proceso"
+  ],
+  "create_words": [
+    "crear",
+    "nuevo"
+  ],
+  "select_verbs": [
+    "abrir",
+    "iniciar"
+  ],
   "task_verbs": [
     "para",
     "ejecutar",
@@ -45,6 +59,35 @@
     "folder_error": "No pude crear la carpeta del proyecto {name}.",
     "goodbye": "Protocolo completado. Esperando nuevas órdenes.",
     "help": "Di: proyecto, el nombre del proyecto y la orden. O crear, nombre y tarea.",
-    "test_voice": "Prueba de audio de Alexa Agent Bridge mediante Voice Monkey."
+    "test_voice": "Prueba de audio de Alexa Agent Bridge mediante Voice Monkey.",
+    "task_id_suffix": "Tarea {id}.",
+    "status_none": "Aún no hay tareas registradas.",
+    "status_running": "Hay {count} tarea en ejecución. La más reciente es la tarea {id} en {project}.",
+    "status_task": "Tarea {id} en {project}: {status}. {detail}",
+    "status_not_found": "No encontré esa tarea.",
+    "task_cancelled": "Tarea {id} en {project} cancelada.",
+    "cancel_not_found": "No encontré tarea activa para cancelar."
+  },
+  "status_samples": [
+    "estado",
+    "status",
+    "estado de la tarea {task_id}",
+    "estado del proyecto {project}",
+    "estado de {project}",
+    "estado {project} {agent}"
+  ],
+  "cancel_samples": [
+    "cancelar tarea {task_id}",
+    "detener tarea {task_id}",
+    "cancelar proyecto {project}",
+    "cancelar {project}",
+    "cancelar {project} {agent}"
+  ],
+  "status_labels": {
+    "queued": "en cola",
+    "running": "en ejecución",
+    "done": "completada",
+    "failed": "falló",
+    "cancelled": "cancelada"
   }
 }

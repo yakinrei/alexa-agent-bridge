@@ -28,6 +28,52 @@
           "samples": []
         },
         {
+          "name": "StatusIntent",
+          "slots": [
+            {
+              "name": "task_id",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            },
+            {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            }
+          ],
+          "samples": [
+            "状態",
+            "ステータス",
+            "タスク{task_id}の状態",
+            "{project}の状態",
+            "{project}{agent}の状態"
+          ]
+        },
+        {
+          "name": "CancelTaskIntent",
+          "slots": [
+            {
+              "name": "task_id",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            },
+            {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            }
+          ],
+          "samples": [
+            "タスク{task_id}をキャンセル",
+            "{project}をキャンセル",
+            "{project}{agent}をキャンセル"
+          ]
+        },
+        {
           "name": "SelectProtocolIntent",
           "slots": [
             {

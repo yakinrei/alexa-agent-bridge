@@ -2,10 +2,24 @@
   "card_title": "Alexa Agent Bridge",
   "invocation": "プロトコル",
   "no_space_script": true,
-  "prepositions": ["の"],
-  "carriers": ["プロトコル", "プロジェクト", "プロセス"],
-  "create_words": ["作成", "新規", "作って"],
-  "select_verbs": ["開く", "起動", "開始"],
+  "prepositions": [
+    "の"
+  ],
+  "carriers": [
+    "プロトコル",
+    "プロジェクト",
+    "プロセス"
+  ],
+  "create_words": [
+    "作成",
+    "新規",
+    "作って"
+  ],
+  "select_verbs": [
+    "開く",
+    "起動",
+    "開始"
+  ],
   "task_verbs": [
     "確認",
     "実行",
@@ -18,10 +32,18 @@
   ],
   "default_create_task": "プロジェクトの基本構成を初期化してください。",
   "agent_aliases": {
-    "antigravity": ["アルファ"],
-    "dsh": ["デルタ"],
-    "claude": ["ガンマ"],
-    "codex": ["オメガ"]
+    "antigravity": [
+      "アルファ"
+    ],
+    "dsh": [
+      "デルタ"
+    ],
+    "claude": [
+      "ガンマ"
+    ],
+    "codex": [
+      "オメガ"
+    ]
   },
   "agent_display_names": {
     "antigravity": "アルファ",
@@ -44,6 +66,32 @@
     "folder_error": "プロジェクト {name} のフォルダを作成できませんでした。",
     "goodbye": "プロトコルを終了しました。次の指示をお待ちしています。",
     "help": "プロジェクト、名前、指示の順に話してください。",
-    "test_voice": "Alexa Agent Bridge の音声テストです。"
+    "test_voice": "Alexa Agent Bridge の音声テストです。",
+    "task_id_suffix": "タスク{id}。",
+    "status_none": "登録されたタスクはありません。",
+    "status_running": "{count}件のタスクが実行中です。最新は{project}のタスク{id}です。",
+    "status_task": "{project}のタスク{id}は{status}です。{detail}",
+    "status_not_found": "そのタスクは見つかりませんでした。",
+    "task_cancelled": "{project}のタスク{id}をキャンセルしました。",
+    "cancel_not_found": "キャンセルできる実行中のタスクはありません。"
+  },
+  "status_samples": [
+    "状態",
+    "ステータス",
+    "タスク{task_id}の状態",
+    "{project}の状態",
+    "{project}{agent}の状態"
+  ],
+  "cancel_samples": [
+    "タスク{task_id}をキャンセル",
+    "{project}をキャンセル",
+    "{project}{agent}をキャンセル"
+  ],
+  "status_labels": {
+    "queued": "待機中",
+    "running": "実行中",
+    "done": "完了",
+    "failed": "失敗",
+    "cancelled": "キャンセル済み"
   }
 }

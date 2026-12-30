@@ -100,6 +100,9 @@ def build_interaction_model(locale_code: str, projects: list[str] | None = None)
     for v in task_verbs:
         run_samples.append(f"{v}{sep}{{command}}")
 
+    status_samples = [str(x).strip() for x in loc.get("status_samples", []) if x.strip()]
+    cancel_samples = [str(x).strip() for x in loc.get("cancel_samples", []) if x.strip()]
+
     return {
         "interactionModel": {
             "languageModel": {
@@ -111,6 +114,24 @@ def build_interaction_model(locale_code: str, projects: list[str] | None = None)
                     {"name": "AMAZON.NavigateHomeIntent", "samples": []},
                     {"name": "AMAZON.YesIntent", "samples": []},
                     {"name": "AMAZON.NoIntent", "samples": []},
+                    {
+                        "name": "StatusIntent",
+                        "slots": [
+                            {"name": "task_id", "type": "AMAZON.NUMBER"},
+                            {"name": "project", "type": "PROJECT_NAME"},
+                            {"name": "agent", "type": "AGENT_NAME"},
+                        ],
+                        "samples": _unique(status_samples),
+                    },
+                    {
+                        "name": "CancelTaskIntent",
+                        "slots": [
+                            {"name": "task_id", "type": "AMAZON.NUMBER"},
+                            {"name": "project", "type": "PROJECT_NAME"},
+                            {"name": "agent", "type": "AGENT_NAME"},
+                        ],
+                        "samples": _unique(cancel_samples),
+                    },
                     {
                         "name": "SelectProtocolIntent",
                         "slots": [

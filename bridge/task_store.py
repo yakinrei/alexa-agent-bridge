@@ -1,11 +1,14 @@
-"""Persistent SQLite task store and real-time SSE event bus (zero external deps).
+"""Persistent SQLite task store, concurrency scheduler, and real-time SSE event bus.
 
-Gives Alexa Agent Bridge a true orchestration core decoupled from Alexa:
+Zero external dependencies (Python stdlib sqlite3 + threading).
+Provides:
 - Sequential numeric task IDs (#1, #2, ...)
 - Durable statuses: queued | running | done | failed | cancelled
-- Long-task heartbeat (updated_at) supporting 24h+ executions
-- Structured error classification (auth, timeout, network, config, sandbox, cancelled, interrupted, agent_exit)
+- Per-task execution log (output_log, capped at 64 KB tail)
+- Long-task heartbeat (updated_at) supporting 7-day+ executions
+- Structured error classification
 - Cooperative cancellation via cancel_requested flag + stored OS PID
+- Real concurrency control: MAX_CONCURRENT_TASKS globally + max 1 active task per project
 - Restart recovery (leftover running/queued tasks marked interrupted on boot)
 - Real-time pub/sub EventBus for Server-Sent Events (/events) and the monitoring UI (/ui)
 """
@@ -17,17 +20,28 @@ import json
 import queue
 import sqlite3
 import threading
+from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from i18n import normalize_key
 
 VALID_STATUSES = ("queued", "running", "done", "failed", "cancelled")
 ACTIVE_STATUSES = ("queued", "running")
+MAX_OUTPUT_LOG_BYTES = 64 * 1024
 
 
 def _utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _truncate_log_tail(text: str, max_bytes: int = MAX_OUTPUT_LOG_BYTES) -> str:
+    raw = str(text or "")
+    encoded = raw.encode("utf-8", errors="replace")
+    if len(encoded) <= max_bytes:
+        return raw
+    tail = encoded[-max_bytes:].decode("utf-8", errors="ignore")
+    return "...[truncated]\n" + tail
 
 
 class EventBus:
@@ -61,7 +75,6 @@ class EventBus:
                 try:
                     q.put_nowait(frame)
                 except queue.Full:
-                    # Drop oldest event rather than blocking workers.
                     try:
                         q.get_nowait()
                         q.put_nowait(frame)
@@ -74,8 +87,75 @@ class EventBus:
                     self._subscribers.remove(d)
 
 
+class TaskScheduler:
+    """Concurrency limiter enforcing global max parallel tasks and 1 active task per project."""
+
+    def __init__(self, max_concurrent: int = 2) -> None:
+        self.max_concurrent = max(1, int(max_concurrent or 1))
+        self._lock = threading.Lock()
+        self._pending: deque[tuple[int, str, Callable[[], None]]] = deque()
+        self._active_ids: set[int] = set()
+        self._active_projects: set[str] = set()
+
+    def submit(self, task_id: int, project: str, runner: Callable[[], None]) -> bool:
+        """Queue a task; returns True if it started immediately, False if queued."""
+        proj_key = normalize_key(project) or f"__task_{task_id}"
+        with self._lock:
+            self._pending.append((task_id, proj_key, runner))
+            started = self._pump_locked()
+        return task_id in started
+
+    def cancel_pending(self, task_id: int) -> bool:
+        """Remove a queued (not yet started) task from the scheduler queue."""
+        with self._lock:
+            for idx, (tid, _pk, _fn) in enumerate(self._pending):
+                if tid == task_id:
+                    del self._pending[idx]
+                    return True
+        return False
+
+    def active_count(self) -> int:
+        with self._lock:
+            return len(self._active_ids)
+
+    def queued_count(self) -> int:
+        with self._lock:
+            return len(self._pending)
+
+    def _pump_locked(self) -> list[int]:
+        started: list[int] = []
+        if len(self._active_ids) >= self.max_concurrent or not self._pending:
+            return started
+
+        requeue: deque[tuple[int, str, Callable[[], None]]] = deque()
+        while self._pending:
+            tid, proj_key, runner = self._pending.popleft()
+            if len(self._active_ids) < self.max_concurrent and proj_key not in self._active_projects:
+                self._active_ids.add(tid)
+                self._active_projects.add(proj_key)
+                started.append(tid)
+                threading.Thread(
+                    target=self._run_wrapper,
+                    args=(tid, proj_key, runner),
+                    daemon=True,
+                ).start()
+            else:
+                requeue.append((tid, proj_key, runner))
+        self._pending = requeue
+        return started
+
+    def _run_wrapper(self, task_id: int, proj_key: str, runner: Callable[[], None]) -> None:
+        try:
+            runner()
+        finally:
+            with self._lock:
+                self._active_ids.discard(task_id)
+                self._active_projects.discard(proj_key)
+                self._pump_locked()
+
+
 class TaskStore:
-    """SQLite-backed task ledger with WAL mode and real-time EventBus notifications."""
+    """SQLite-backed task ledger with WAL mode, log tail storage, and EventBus events."""
 
     def __init__(self, db_path: Path | str, event_bus: EventBus | None = None) -> None:
         self.db_path = Path(db_path)
@@ -109,6 +189,7 @@ class TaskStore:
                         summary TEXT NOT NULL DEFAULT '',
                         error_class TEXT NOT NULL DEFAULT '',
                         error_message TEXT NOT NULL DEFAULT '',
+                        output_log TEXT NOT NULL DEFAULT '',
                         pid INTEGER,
                         cancel_requested INTEGER NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL,
@@ -118,6 +199,10 @@ class TaskStore:
                     )
                     """
                 )
+                # Seamless migration for existing v1.3 databases
+                cols = {r[1] for r in con.execute("PRAGMA table_info(tasks)").fetchall()}
+                if "output_log" not in cols:
+                    con.execute("ALTER TABLE tasks ADD COLUMN output_log TEXT NOT NULL DEFAULT ''")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_norm, id DESC)")
                 con.commit()
@@ -125,10 +210,11 @@ class TaskStore:
                 con.close()
 
     @staticmethod
-    def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    def _row_to_dict(row: sqlite3.Row | None, *, include_log: bool = False) -> dict[str, Any] | None:
         if row is None:
             return None
-        return {
+        out_log = row["output_log"] if "output_log" in row.keys() else ""
+        data: dict[str, Any] = {
             "id": int(row["id"]),
             "tagId": row["tag_id"],
             "origin": row["origin"],
@@ -139,6 +225,7 @@ class TaskStore:
             "summary": row["summary"],
             "errorClass": row["error_class"],
             "errorMessage": row["error_message"],
+            "hasLog": bool(out_log),
             "pid": row["pid"],
             "cancelRequested": bool(row["cancel_requested"]),
             "createdAt": row["created_at"],
@@ -146,6 +233,9 @@ class TaskStore:
             "updatedAt": row["updated_at"],
             "finishedAt": row["finished_at"],
         }
+        if include_log:
+            data["outputLog"] = out_log
+        return data
 
     def _emit(self, event_type: str, task: dict[str, Any] | None) -> None:
         if task is not None:
@@ -279,20 +369,24 @@ class TaskStore:
         summary: str = "",
         error_class: str = "",
         error_message: str = "",
+        output_log: str = "",
     ) -> dict[str, Any] | None:
         if status not in ("done", "failed", "cancelled"):
             raise ValueError(f"Invalid terminal status: {status}")
         now = _utc_now_iso()
+        trimmed_log = _truncate_log_tail(output_log)
         with self._lock:
             con = self._connect()
             try:
                 con.execute(
                     """
                     UPDATE tasks
-                    SET status=?, summary=?, error_class=?, error_message=?, pid=NULL, updated_at=?, finished_at=?
+                    SET status=?, summary=?, error_class=?, error_message=?,
+                        output_log=CASE WHEN ? != '' THEN ? ELSE output_log END,
+                        pid=NULL, updated_at=?, finished_at=?
                     WHERE id=?
                     """,
-                    (status, summary, error_class, error_message, now, now, task_id),
+                    (status, summary, error_class, error_message, trimmed_log, trimmed_log, now, now, task_id),
                 )
                 con.commit()
                 row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -322,12 +416,12 @@ class TaskStore:
             finally:
                 con.close()
 
-    def get_task(self, task_id: int) -> dict[str, Any] | None:
+    def get_task(self, task_id: int, *, include_log: bool = False) -> dict[str, Any] | None:
         with self._lock:
             con = self._connect()
             try:
                 row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-                return self._row_to_dict(row)
+                return self._row_to_dict(row, include_log=include_log)
             finally:
                 con.close()
 
@@ -344,6 +438,25 @@ class TaskStore:
                 else:
                     row = con.execute(
                         "SELECT * FROM tasks WHERE project_norm=? ORDER BY id DESC LIMIT 1",
+                        (proj_norm,),
+                    ).fetchone()
+                return self._row_to_dict(row)
+            finally:
+                con.close()
+
+    def get_latest_active_for_project(self, project: str, backend: str = "") -> dict[str, Any] | None:
+        proj_norm = normalize_key(project)
+        with self._lock:
+            con = self._connect()
+            try:
+                if backend:
+                    row = con.execute(
+                        "SELECT * FROM tasks WHERE project_norm=? AND backend=? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1",
+                        (proj_norm, backend),
+                    ).fetchone()
+                else:
+                    row = con.execute(
+                        "SELECT * FROM tasks WHERE project_norm=? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1",
                         (proj_norm,),
                     ).fetchone()
                 return self._row_to_dict(row)

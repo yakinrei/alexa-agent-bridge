@@ -2,10 +2,26 @@
   "card_title": "Alexa Agent Bridge",
   "invocation": "protokoll",
   "no_space_script": false,
-  "prepositions": ["im", "in", "für"],
-  "carriers": ["protokoll", "projekt", "prozess"],
-  "create_words": ["erstelle", "erstellen", "neu"],
-  "select_verbs": ["öffnen", "starte", "starten"],
+  "prepositions": [
+    "im",
+    "in",
+    "für"
+  ],
+  "carriers": [
+    "protokoll",
+    "projekt",
+    "prozess"
+  ],
+  "create_words": [
+    "erstelle",
+    "erstellen",
+    "neu"
+  ],
+  "select_verbs": [
+    "öffnen",
+    "starte",
+    "starten"
+  ],
   "task_verbs": [
     "für",
     "ausführen",
@@ -43,6 +59,33 @@
     "folder_error": "Der Ordner für Projekt {name} konnte nicht erstellt werden.",
     "goodbye": "Protokoll beendet. Warte auf neue Befehle.",
     "help": "Sag: Projekt, den Projektnamen und deinen Auftrag. Oder erstelle, Name und Aufgabe.",
-    "test_voice": "Audiotest von Alexa Agent Bridge über Voice Monkey."
+    "test_voice": "Audiotest von Alexa Agent Bridge über Voice Monkey.",
+    "task_id_suffix": "Aufgabe {id}.",
+    "status_none": "Noch keine Aufgaben vorhanden.",
+    "status_running": "{count} Aufgabe läuft. Zuletzt Aufgabe {id} in {project}.",
+    "status_task": "Aufgabe {id} in {project}: {status}. {detail}",
+    "status_not_found": "Aufgabe nicht gefunden.",
+    "task_cancelled": "Aufgabe {id} in {project} abgebrochen.",
+    "cancel_not_found": "Keine aktive Aufgabe zum Abbrechen gefunden."
+  },
+  "status_samples": [
+    "status",
+    "status von aufgabe {task_id}",
+    "status von projekt {project}",
+    "status {project}",
+    "status {project} {agent}"
+  ],
+  "cancel_samples": [
+    "aufgabe {task_id} abbrechen",
+    "projekt {project} abbrechen",
+    "{project} abbrechen",
+    "{project} {agent} abbrechen"
+  ],
+  "status_labels": {
+    "queued": "in Warteschlange",
+    "running": "läuft",
+    "done": "fertig",
+    "failed": "fehlgeschlagen",
+    "cancelled": "abgebrochen"
   }
 }

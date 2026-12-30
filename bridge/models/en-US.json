@@ -28,6 +28,60 @@
           "samples": []
         },
         {
+          "name": "StatusIntent",
+          "slots": [
+            {
+              "name": "task_id",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            },
+            {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            }
+          ],
+          "samples": [
+            "status",
+            "what is the status",
+            "task status",
+            "status of task {task_id}",
+            "task {task_id} status",
+            "status of project {project}",
+            "status of {project}",
+            "status {project}",
+            "status {project} {agent}",
+            "how is {project}"
+          ]
+        },
+        {
+          "name": "CancelTaskIntent",
+          "slots": [
+            {
+              "name": "task_id",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "project",
+              "type": "PROJECT_NAME"
+            },
+            {
+              "name": "agent",
+              "type": "AGENT_NAME"
+            }
+          ],
+          "samples": [
+            "cancel task {task_id}",
+            "stop task {task_id}",
+            "cancel project {project}",
+            "cancel {project}",
+            "cancel {project} {agent}",
+            "stop {project}"
+          ]
+        },
+        {
           "name": "SelectProtocolIntent",
           "slots": [
             {
