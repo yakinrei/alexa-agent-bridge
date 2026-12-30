@@ -295,10 +295,17 @@ class TaskStore:
                     """
                     CREATE TABLE IF NOT EXISTS consumed_requests (
                         request_id TEXT PRIMARY KEY,
+                        status TEXT NOT NULL DEFAULT 'processing',
+                        response_json TEXT NOT NULL DEFAULT '',
                         expires_at REAL NOT NULL
                     )
                     """
                 )
+                rcols = {r[1] for r in con.execute("PRAGMA table_info(consumed_requests)").fetchall()}
+                if "status" not in rcols:
+                    con.execute("ALTER TABLE consumed_requests ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
+                if "response_json" not in rcols:
+                    con.execute("ALTER TABLE consumed_requests ADD COLUMN response_json TEXT NOT NULL DEFAULT ''")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_consumed_expires ON consumed_requests(expires_at)")
                 con.commit()
             finally:
@@ -501,14 +508,21 @@ class TaskStore:
         return task
 
     def consume_request_id(self, request_id: str, ttl_seconds: float = 300.0) -> bool:
-        """Atomically record an Alexa requestId for intra-window replay protection.
+        """Atomically record an Alexa requestId for intra-window replay protection."""
+        state, _cached = self.claim_request_id(request_id, ttl_seconds=ttl_seconds)
+        return state == "claimed"
 
-        Returns True if this requestId is fresh (first time seen within TTL),
-        or False if it was already consumed (duplicate/replay).
+    def claim_request_id(self, request_id: str, ttl_seconds: float = 300.0) -> tuple[str, str]:
+        """Atomically claim a requestId for idempotent processing.
+
+        Returns:
+          ("claimed", "")       - first time seen; caller should process and call store_request_response()
+          ("cached", resp_json) - already completed; caller can replay the cached JSON response
+          ("in_flight", "")     - duplicate currently being processed
         """
         rid = (request_id or "").strip()
         if not rid:
-            return True
+            return "claimed", ""
         now_ts = time.time()
         expires = now_ts + max(1.0, float(ttl_seconds))
         with self._lock:
@@ -516,20 +530,82 @@ class TaskStore:
             try:
                 con.execute("DELETE FROM consumed_requests WHERE expires_at <= ?", (now_ts,))
                 cur = con.execute(
-                    "INSERT OR IGNORE INTO consumed_requests (request_id, expires_at) VALUES (?, ?)",
+                    "INSERT OR IGNORE INTO consumed_requests (request_id, status, response_json, expires_at) VALUES (?, 'processing', '', ?)",
                     (rid, expires),
                 )
+                if int(cur.rowcount or 0) == 1:
+                    con.commit()
+                    return "claimed", ""
+                row = con.execute(
+                    "SELECT status, response_json FROM consumed_requests WHERE request_id=?",
+                    (rid,),
+                ).fetchone()
                 con.commit()
-                return int(cur.rowcount or 0) == 1
+                if row and row["status"] == "done" and row["response_json"]:
+                    return "cached", str(row["response_json"])
+                return "in_flight", ""
             finally:
                 con.close()
 
-    def reconcile_on_boot(self) -> tuple[int, int]:
+    def store_request_response(self, request_id: str, response_body: dict[str, Any], ttl_seconds: float = 300.0) -> None:
+        rid = (request_id or "").strip()
+        if not rid:
+            return
+        now_ts = time.time()
+        expires = now_ts + max(1.0, float(ttl_seconds))
+        raw = json.dumps(response_body, ensure_ascii=False)
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute(
+                    "UPDATE consumed_requests SET status='done', response_json=?, expires_at=? WHERE request_id=?",
+                    (raw, expires, rid),
+                )
+                con.commit()
+            finally:
+                con.close()
+
+    @staticmethod
+    def _terminate_orphan_pid(pid: int, task_id: int) -> None:
+        """Best-effort termination of a surviving orphan OS process tree or Docker container."""
+        import shutil
+        import signal
+        import subprocess
+
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            else:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except Exception:
+            pass
+        docker_bin = shutil.which("docker")
+        if docker_bin:
+            try:
+                subprocess.run(
+                    [docker_bin, "rm", "-f", f"aab-task-{task_id}"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except Exception:
+                pass
+
+    def reconcile_on_boot(self, *, terminate_orphans: bool = True) -> tuple[int, int]:
         """Reconcile leftover running tasks on boot using PID + creation timestamp.
 
         - Dead PID or mismatched creation timestamp (PID reuse) -> failed / 'interrupted'.
-        - Same live process surviving a bridge crash (no Popen pipes to reattach) ->
-          failed / 'orphaned' so tasks never stay stuck forever in 'running'.
+        - Same live process surviving a bridge crash -> optionally terminate orphan
+          tree/container and mark failed / 'orphaned' so nothing keeps mutating disk.
 
         Returns (interrupted_count, orphaned_count). Queued tasks stay intact.
         """
@@ -552,14 +628,21 @@ class TaskStore:
                             cur_start = _get_pid_start_time(int(pid))
                             is_same_alive = cur_start is not None and abs(float(cur_start) - float(saved_start)) < 1.0
                     if is_same_alive:
+                        if terminate_orphans and pid and int(pid) != os.getpid():
+                            self._terminate_orphan_pid(int(pid), tid)
+                        msg = (
+                            f"Bridge restarted while PID {pid} was still running; orphan terminated."
+                            if terminate_orphans and pid and int(pid) != os.getpid()
+                            else f"Bridge restarted while PID {pid} was still running (cannot reattach stdout/stderr)."
+                        )
                         con.execute(
                             """
                             UPDATE tasks
                             SET status='failed', error_class='orphaned',
-                                error_message=?, updated_at=?, finished_at=?
+                                error_message=?, pid=NULL, pid_started_at=NULL, updated_at=?, finished_at=?
                             WHERE id=?
                             """,
-                            (f"Bridge restarted while PID {pid} was still running (cannot reattach stdout/stderr).", now, now, tid),
+                            (msg, now, now, tid),
                         )
                         orphaned += 1
                     else:

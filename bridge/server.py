@@ -42,7 +42,14 @@ from alexa_security import AlexaVerificationError, HAS_CRYPTOGRAPHY, verify_alex
 from backends import BACKEND_CLASSES, get_backend
 from backends.base import AgentBackend, create_project_folder
 from instance_lock import InstanceLock, InstanceLockError
-from sandbox import classify_error, get_docker_status, get_sandbox_config, normalize_permission_profile, set_sandbox_config
+from sandbox import (
+    classify_error,
+    get_docker_status,
+    get_sandbox_config,
+    normalize_permission_profile,
+    redact_secrets,
+    set_sandbox_config,
+)
 from task_store import EventBus, TaskScheduler, TaskStore
 from tts import is_within_quiet_hours, speak_text as _speak_text
 from i18n import (
@@ -103,6 +110,7 @@ REQUIRE_ALEXA_SKILL_ID = os.environ.get(
 ).strip().lower() not in ("0", "false", "no", "off")
 MAX_CONCURRENT_TASKS = max(1, int(os.environ.get("MAX_CONCURRENT_TASKS", "2") or "2"))
 NOTIFY_SECRET = os.environ.get("NOTIFY_SECRET", "").strip()
+REQUIRE_NOTIFY_SECRET = os.environ.get("REQUIRE_NOTIFY_SECRET", "false").strip().lower() not in ("0", "false", "no", "off")
 
 VOICEMONKEY_TOKEN = os.environ.get("VOICEMONKEY_TOKEN", "").strip()
 VOICEMONKEY_DEVICE = os.environ.get("VOICEMONKEY_DEVICE", "").strip()
@@ -475,6 +483,12 @@ def dispatch_task(
         backend_override=backend_override,
         task_id=task_id,
     )
+    t_rec = TASK_STORE.get_task(task_id)
+    perm_profile = normalize_permission_profile(str((t_rec or {}).get("permissionProfile") or "trusted"))
+    if perm_profile == "restricted":
+        summary = redact_secrets(summary)[:280]
+        raw_out = redact_secrets(raw_out)
+        err_msg = redact_secrets(err_msg)
     if cancelled:
         TASK_STORE.finish_task(task_id, "cancelled", error_class="cancelled", error_message=err_msg, output_log=raw_out)
         return
@@ -531,6 +545,12 @@ def dispatch_create_project(
         backend_override=backend_override,
         task_id=task_id,
     )
+    t_rec = TASK_STORE.get_task(task_id)
+    perm_profile = normalize_permission_profile(str((t_rec or {}).get("permissionProfile") or "trusted"))
+    if perm_profile == "restricted":
+        summary = redact_secrets(summary)[:280]
+        raw_out = redact_secrets(raw_out)
+        err_msg = redact_secrets(err_msg)
     if cancelled:
         TASK_STORE.finish_task(task_id, "cancelled", error_class="cancelled", error_message=err_msg, output_log=raw_out)
         return
@@ -553,12 +573,19 @@ NON_RETRYABLE_ERROR_CLASSES = frozenset({"sandbox", "cancelled", "config"})
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.7.0"
+    server_version = "AlexaAgentBridge/1.7.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
 
     def _send_json(self, status: int, body: dict[str, Any]) -> None:
+        if status == 200 and getattr(self, "_active_alexa_req_id", ""):
+            rid = self._active_alexa_req_id
+            self._active_alexa_req_id = ""
+            try:
+                TASK_STORE.store_request_response(rid, body, ttl_seconds=300.0)
+            except Exception:
+                pass
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -598,6 +625,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def _authorized_notify(self) -> bool:
         if NOTIFY_SECRET:
             return hmac.compare_digest(self.headers.get("X-Notify-Secret", ""), NOTIFY_SECRET)
+        if REQUIRE_NOTIFY_SECRET:
+            return False
         return self._is_loopback()
 
     def _authorized_alexa(self, data: dict[str, Any]) -> bool:
@@ -628,7 +657,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.7.0",
+                    "version": "1.7.1",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -816,6 +845,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": f"Unsupported backend: {backend_override}"})
             return
         permission_profile = normalize_permission_profile(str(data.get("permissionProfile") or "trusted"))
+        eff_be = backend_override or DEFAULT_BACKEND
+        if permission_profile == "restricted":
+            if eff_be == "antigravity":
+                self._send_json(400, {"error": "Permission profile 'restricted' is not supported for the antigravity backend."})
+                return
+            allow_unsafe_host = os.environ.get("ALLOW_UNSAFE_RESTRICTED_HOST", "false").strip().lower() in ("1", "true", "yes", "on")
+            if get_sandbox_config()["mode"] != "docker" and not allow_unsafe_host:
+                self._send_json(400, {"error": "Permission profile 'restricted' requires SANDBOX_MODE=docker for real OS isolation."})
+                return
         _, loc = load_locale(data.get("locale"), BRIDGE_LOCALE)
         task_id = self._start_task(
             project_name,
@@ -1032,10 +1070,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
             log.warning("Rejected Alexa request missing requestId.")
             self._send_json(400, {"error": "Missing Alexa requestId"})
             return
-        if req_id and not TASK_STORE.consume_request_id(req_id, ttl_seconds=300.0):
-            log.warning("Rejected replayed Alexa requestId=%s", req_id)
-            self._send_json(400, {"error": "Duplicate Alexa requestId"})
-            return
+        if req_id:
+            claim_state, cached_json = TASK_STORE.claim_request_id(req_id, ttl_seconds=300.0)
+            if claim_state == "cached":
+                log.info("Replaying cached Alexa response for requestId=%s", req_id)
+                self._send_json(200, json.loads(cached_json))
+                return
+            if claim_state == "in_flight":
+                log.warning("Rejected duplicate in-flight Alexa requestId=%s", req_id)
+                self._send_json(400, {"error": "Duplicate Alexa requestId"})
+                return
+
+        self._active_alexa_req_id = req_id
 
         req_type = str(req.get("type", ""))
         locale_code, loc = load_locale(req.get("locale"), BRIDGE_LOCALE)
@@ -1520,7 +1566,7 @@ def main() -> None:
         projects = _list_all_projects(backend)
         server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
         log.info(
-            "Alexa Agent Bridge v1.7.0 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
+            "Alexa Agent Bridge v1.7.1 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
             HOST,
             PORT,
             backend.name,

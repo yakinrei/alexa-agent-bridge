@@ -154,6 +154,12 @@ class AntigravityBackend(AgentBackend):
         on_heartbeat: Callable[[], None] | None = None,
         permission_profile: str = "trusted",
     ) -> TaskResult:
+        if (permission_profile or "trusted").strip().lower() == "restricted":
+            return TaskResult(
+                ok=False,
+                error="Permission profile 'restricted' is not supported by the Antigravity desktop backend (no container/network isolation).",
+                error_class="sandbox",
+            )
         short_title = task if len(task) <= 60 else task[:57].rstrip() + "..."
         payload: dict[str, Any] = {
             "title": f"[Alexa] {short_title or project_name}",

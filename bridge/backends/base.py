@@ -201,14 +201,20 @@ def run_cli_command(
     on_heartbeat: Callable[[], None] | None = None,
     heartbeat_interval: float = 15.0,
     permission_profile: str = "trusted",
+    task_id: int | None = None,
 ) -> tuple[int, str, str]:
     """Run a non-interactive CLI agent via Popen with sandbox checks, heartbeat, and real cancel."""
     is_restricted = (permission_profile or "trusted").strip().lower() == "restricted"
     safe_cwd = validate_project_cwd(cwd, allowed_base_dir=allowed_base_dir)
     if is_restricted and not safe_cwd:
         raise SandboxViolationError("Restricted permission profile requires a validated project directory.")
-    env = build_sanitized_env(extra_env, restricted=is_restricted)
     sandbox_cfg = get_sandbox_config()
+    allow_unsafe_host = os.environ.get("ALLOW_UNSAFE_RESTRICTED_HOST", "false").strip().lower() in ("1", "true", "yes", "on")
+    if is_restricted and sandbox_cfg["mode"] != "docker" and not allow_unsafe_host:
+        raise SandboxViolationError(
+            "Permission profile 'restricted' requires SANDBOX_MODE=docker for real OS isolation."
+        )
+    env = build_sanitized_env(extra_env, restricted=is_restricted)
     eff_cmd = cmd
     if sandbox_cfg["mode"] == "docker":
         docker_status = get_docker_status()
@@ -217,7 +223,7 @@ def run_cli_command(
                 "Docker sandbox is enabled, but Docker Desktop is not running. Start Docker Desktop or switch back to Host mode in /ui."
             )
         net_mode = "none" if is_restricted else "bridge"
-        eff_cmd = wrap_command_for_docker(cmd, safe_cwd, env, image=sandbox_cfg["dockerImage"], network_mode=net_mode)
+        eff_cmd = wrap_command_for_docker(cmd, safe_cwd, env, image=sandbox_cfg["dockerImage"], network_mode=net_mode, task_id=task_id)
 
     popen_kwargs: dict[str, Any] = {
         "cwd": safe_cwd,

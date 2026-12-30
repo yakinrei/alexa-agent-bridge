@@ -16,6 +16,7 @@ agent execution inside `docker run --rm` mounting only the project folder.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -149,6 +150,7 @@ def wrap_command_for_docker(
     network_mode: str = "bridge",
     cpus: int | None = None,
     memory_gb: int | None = None,
+    task_id: int | None = None,
 ) -> list[str]:
     """Wrap a CLI agent command to run inside an isolated Docker container.
 
@@ -194,6 +196,8 @@ def wrap_command_for_docker(
         "-w",
         "/workspace",
     ]
+    if task_id is not None:
+        wrapped.extend(["--name", f"aab-task-{int(task_id)}", "--label", f"aab.task_id={int(task_id)}"])
     allow_root = os.environ.get("SANDBOX_ALLOW_ROOT", "false").strip().lower() in ("1", "true", "yes", "on")
     docker_user = os.environ.get("SANDBOX_DOCKER_USER", "").strip()
     if docker_user:
@@ -276,20 +280,57 @@ def validate_project_cwd(cwd: str | None, allowed_base_dir: str = "") -> str | N
     return str(target)
 
 
-def build_sanitized_env(extra_env: dict[str, str] | None = None, *, restricted: bool = False) -> dict[str, str]:
-    """Return a copy of os.environ with bridge-owned secrets removed.
+# Minimal host environment allowlist when permission_profile == 'restricted'.
+RESTRICTED_ENV_ALLOWLIST = frozenset({
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "PYTHONIOENCODING",
+    "ALEXA_BRIDGE_ORIGIN",
+})
 
-    When restricted=True, provider API keys are also stripped unless explicitly
-    injected via extra_env.
+_SECRET_REDACT_PATTERNS = (
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{16,}\b"),
+    re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{16,}"),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Scrub common API keys and bearer tokens from logs/summaries."""
+    out = str(text or "")
+    for pat in _SECRET_REDACT_PATTERNS:
+        if "Bearer" in pat.pattern:
+            out = pat.sub(r"\1[REDACTED]", out)
+        else:
+            out = pat.sub("[REDACTED]", out)
+    return out
+
+
+def build_sanitized_env(extra_env: dict[str, str] | None = None, *, restricted: bool = False) -> dict[str, str]:
+    """Return a sanitized copy of os.environ with bridge-owned secrets removed.
+
+    When restricted=True, builds the environment strictly from RESTRICTED_ENV_ALLOWLIST
+    *after* merging extra_env so neither host secrets nor adapter extras can leak through.
     """
-    env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV_KEYS}
-    if restricted:
-        for key in list(env.keys()):
-            if key in ALLOWED_CONTAINER_ENV_KEYS and key not in ("PYTHONIOENCODING", "ALEXA_BRIDGE_ORIGIN"):
-                env.pop(key, None)
-    env.setdefault("PYTHONIOENCODING", "utf-8")
+    merged = dict(os.environ)
     if extra_env:
-        env.update(extra_env)
+        merged.update(extra_env)
+    if restricted:
+        env = {k: v for k, v in merged.items() if k.upper() in RESTRICTED_ENV_ALLOWLIST}
+    else:
+        env = {k: v for k, v in merged.items() if k not in SCRUBBED_ENV_KEYS}
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     return env
 
 

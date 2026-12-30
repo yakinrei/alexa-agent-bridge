@@ -2,6 +2,21 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.7.1 Threat-Model Hardening (Round 5 Fixes)
+
+### P0 Fail-Closed Security Guards
+- **Reject `restricted` on unisolated `host` mode & `antigravity` backend:** `POST /tasks`, `run_cli_command()`, and `AntigravityBackend.run_task()` now fail closed (`HTTP 400` / `SandboxViolationError`) when `permissionProfile='restricted'` is requested without Docker isolation or on the desktop Antigravity backend.
+- **Strict environment allowlist for `restricted`:** `build_sanitized_env(restricted=True)` now builds the child environment strictly from `RESTRICTED_ENV_ALLOWLIST` *after* merging `extra_env`, preventing `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, `NPM_TOKEN`, `SSH_AUTH_SOCK`, etc. from leaking.
+- **Opt-in `REQUIRE_NOTIFY_SECRET=true`:** disables loopback fallback on admin endpoints so compromised local agent processes cannot call `/settings`, `/tasks`, or `/approve` without `NOTIFY_SECRET`.
+
+### P1 Recovery, Redaction & Idempotency
+- **Active orphan termination on boot:** `reconcile_on_boot()` terminates surviving verified orphan PID trees (`taskkill /T /F` / `SIGKILL`) and removes matching named Docker containers (`aab-task-<id>`).
+- **Cached Alexa `requestId` responses:** `consumed_requests` now stores `status` + `response_json` so legitimate retries of completed requests receive the cached `200` original JSON response instead of `400`.
+- **Output secret redaction (`redact_secrets()`):** scrubs `sk-`, `ghp_`, `github_pat_`, `AKIA`, `xox*-`, and `Bearer` tokens from `restricted` task logs/summaries.
+
+### UI Enhancement
+- **Docker CPU & RAM controls bar (`bridge/ui/index.html`):** configurable `--cpus` and `--memory` (GB) bar shown when `Sandbox: Docker` is active (saved in `bridge/config.json`).
+
 ## 2026-12-30 — v1.7.0 Reliability & Security Hardening (Round 4 Fixes)
 
 ### P0 Security & Concurrency Fixes

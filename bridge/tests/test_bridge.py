@@ -1055,13 +1055,19 @@ class TestV15ContractsAndReplay(unittest.TestCase):
                     )
                     with urllib.request.urlopen(req1, timeout=5) as resp:
                         self.assertEqual(resp.status, 200)
+                        first_body = json.loads(resp.read().decode("utf-8"))
                     req2 = urllib.request.Request(
                         f"http://127.0.0.1:{port}/alexa", data=payload,
                         headers={"Content-Type": "application/json"}, method="POST",
                     )
-                    with self.assertRaises(urllib.error.HTTPError) as ctx:
-                        urllib.request.urlopen(req2, timeout=5)
-                    self.assertEqual(ctx.exception.code, 400)
+                    # Replay after completion returns cached 200 original response
+                    with urllib.request.urlopen(req2, timeout=5) as resp2:
+                        self.assertEqual(resp2.status, 200)
+                        self.assertEqual(json.loads(resp2.read().decode("utf-8")), first_body)
+                    # Duplicate in-flight requestId returns in_flight
+                    store.claim_request_id("req-inflight-1", ttl_seconds=60)
+                    st_inf, _ = store.claim_request_id("req-inflight-1", ttl_seconds=60)
+                    self.assertEqual(st_inf, "in_flight")
             finally:
                 httpd.shutdown()
                 httpd.server_close()
@@ -1413,10 +1419,11 @@ class TestV17SecurityAndRaces(unittest.TestCase):
                 self.assertNotIn("OPENAI_API_KEY", env_r)
                 self.assertNotIn("NOTIFY_SECRET", env_r)
             with patch("shutil.which", return_value="/usr/bin/docker"):
-                wrapped = sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {}, network_mode="none", cpus=4, memory_gb=8)
+                wrapped = sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {}, network_mode="none", cpus=4, memory_gb=8, task_id=7)
                 self.assertIn("--network=none", wrapped)
                 self.assertIn("--cpus=4", wrapped)
                 self.assertIn("--memory=8g", wrapped)
+                self.assertIn("aab-task-7", wrapped)
                 with patch.dict("os.environ", {"SANDBOX_DOCKER_USER": "0:0", "SANDBOX_ALLOW_ROOT": "false"}):
                     with self.assertRaises(sandbox.SandboxViolationError):
                         sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {})
@@ -1471,6 +1478,82 @@ class TestV17SecurityAndRaces(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+
+class TestRound5Adversarial(unittest.TestCase):
+    def test_restricted_env_allowlist_and_secret_redaction(self) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "GITHUB_TOKEN": "ghp_1234567890abcdefghij12345",
+                "AWS_SECRET_ACCESS_KEY": "aws-secret",
+                "NPM_TOKEN": "npm-secret",
+                "SSH_AUTH_SOCK": "/tmp/ssh.sock",
+                "OPENAI_API_KEY": "sk-proj1234567890abcdefghij",
+            },
+        ):
+            clean = sandbox.build_sanitized_env({"GH_TOKEN": "sneaky-extra"}, restricted=True)
+            for forbidden in ("GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN", "SSH_AUTH_SOCK", "OPENAI_API_KEY", "GH_TOKEN"):
+                self.assertNotIn(forbidden, clean, f"{forbidden} must be stripped in restricted mode")
+
+        raw = "leaked sk-proj1234567890abcdefghij and ghp_1234567890abcdefghij12345 and AKIAIOSFODNN7EXAMPLE and Bearer eyJhbGciOiJIUzI1NiJ9.abcdef"
+        redacted = sandbox.redact_secrets(raw)
+        self.assertNotIn("sk-proj", redacted)
+        self.assertNotIn("ghp_1234", redacted)
+        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", redacted)
+        self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", redacted)
+        self.assertIn("[REDACTED]", redacted)
+
+    def test_restricted_rejects_host_mode_and_antigravity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            orig_cfg = sandbox.get_sandbox_config()
+            try:
+                sandbox.set_sandbox_config(mode="host")
+                with patch.object(server, "TASK_STORE", store), patch.object(
+                    server, "NOTIFY_SECRET", ""
+                ), patch.object(server, "REQUIRE_NOTIFY_SECRET", False):
+                    req_host = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks",
+                        data=json.dumps({"project": "Arena", "task": "audit", "backend": "dsh", "permissionProfile": "restricted"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req_host, timeout=5)
+                    self.assertEqual(ctx.exception.code, 400)
+
+                    sandbox.set_sandbox_config(mode="docker")
+                    req_ag = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks",
+                        data=json.dumps({"project": "Arena", "task": "audit", "backend": "antigravity", "permissionProfile": "restricted"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                        urllib.request.urlopen(req_ag, timeout=5)
+                    self.assertEqual(ctx2.exception.code, 400)
+
+                with patch.object(server, "NOTIFY_SECRET", ""), patch.object(
+                    server, "REQUIRE_NOTIFY_SECRET", True
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx3:
+                        urllib.request.urlopen(f"http://127.0.0.1:{port}/settings", timeout=5)
+                    self.assertEqual(ctx3.exception.code, 403)
+            finally:
+                sandbox.set_sandbox_config(mode=orig_cfg["mode"], docker_image=orig_cfg["dockerImage"])
+                httpd.shutdown()
+                httpd.server_close()
+
+        from backends.antigravity import AntigravityBackend
+        be = AntigravityBackend({"ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:1", "ANTIGRAVITY_CSRF_TOKEN": "tok"})
+        res = be.run_task("p", "t", "x", "x", "tag", {}, lambda _: False, permission_profile="restricted")
+        self.assertFalse(res.ok)
+        self.assertEqual(res.error_class, "sandbox")
 
 
 if __name__ == "__main__":
