@@ -297,6 +297,7 @@ class TaskStore:
                         request_id TEXT PRIMARY KEY,
                         status TEXT NOT NULL DEFAULT 'processing',
                         response_json TEXT NOT NULL DEFAULT '',
+                        task_id INTEGER,
                         expires_at REAL NOT NULL
                     )
                     """
@@ -306,6 +307,8 @@ class TaskStore:
                     con.execute("ALTER TABLE consumed_requests ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
                 if "response_json" not in rcols:
                     con.execute("ALTER TABLE consumed_requests ADD COLUMN response_json TEXT NOT NULL DEFAULT ''")
+                if "task_id" not in rcols:
+                    con.execute("ALTER TABLE consumed_requests ADD COLUMN task_id INTEGER")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_consumed_expires ON consumed_requests(expires_at)")
                 con.commit()
             finally:
@@ -547,6 +550,41 @@ class TaskStore:
             finally:
                 con.close()
 
+    def attach_request_task(self, request_id: str, task_id: int) -> None:
+        """Link a claimed requestId to the created task_id for crash reconciliation."""
+        rid = (request_id or "").strip()
+        if not rid:
+            return
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("UPDATE consumed_requests SET task_id=? WHERE request_id=?", (int(task_id), rid))
+                con.commit()
+            finally:
+                con.close()
+
+    def get_request_record(self, request_id: str) -> dict[str, Any] | None:
+        rid = (request_id or "").strip()
+        if not rid:
+            return None
+        with self._lock:
+            con = self._connect()
+            try:
+                row = con.execute(
+                    "SELECT request_id, status, response_json, task_id FROM consumed_requests WHERE request_id=?",
+                    (rid,),
+                ).fetchone()
+                if not row:
+                    return None
+                return {
+                    "requestId": str(row["request_id"]),
+                    "status": str(row["status"]),
+                    "responseJson": str(row["response_json"] or ""),
+                    "taskId": row["task_id"],
+                }
+            finally:
+                con.close()
+
     def store_request_response(self, request_id: str, response_body: dict[str, Any], ttl_seconds: float = 300.0) -> None:
         rid = (request_id or "").strip()
         if not rid:
@@ -583,7 +621,12 @@ class TaskStore:
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             else:
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
+                # Only signal the process group if it is dedicated and not the bridge's own group.
+                target_pgid = os.getpgid(pid)
+                if target_pgid != os.getpgrp():
+                    os.killpg(target_pgid, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
         except Exception:
             pass
         docker_bin = shutil.which("docker")
@@ -620,14 +663,11 @@ class TaskStore:
                     tid = int(row["id"])
                     pid = row["pid"]
                     saved_start = row["pid_started_at"]
-                    is_same_alive = False
-                    if pid and _is_pid_alive(int(pid)):
-                        if saved_start is None:
-                            is_same_alive = True
-                        else:
-                            cur_start = _get_pid_start_time(int(pid))
-                            is_same_alive = cur_start is not None and abs(float(cur_start) - float(saved_start)) < 1.0
-                    if is_same_alive:
+                    is_verified_alive = False
+                    if pid and saved_start is not None and _is_pid_alive(int(pid)):
+                        cur_start = _get_pid_start_time(int(pid))
+                        is_verified_alive = cur_start is not None and abs(float(cur_start) - float(saved_start)) < 1.0
+                    if is_verified_alive:
                         if terminate_orphans and pid and int(pid) != os.getpid():
                             self._terminate_orphan_pid(int(pid), tid)
                         msg = (
@@ -646,15 +686,19 @@ class TaskStore:
                         )
                         orphaned += 1
                     else:
+                        unverified_msg = (
+                            f"Bridge restarted; legacy PID {pid} had no creation timestamp so it was not terminated."
+                            if pid and saved_start is None
+                            else "Bridge restarted while task was active."
+                        )
                         con.execute(
                             """
                             UPDATE tasks
                             SET status='failed', error_class='interrupted',
-                                error_message='Bridge restarted while task was active.',
-                                pid=NULL, pid_started_at=NULL, updated_at=?, finished_at=?
+                                error_message=?, pid=NULL, pid_started_at=NULL, updated_at=?, finished_at=?
                             WHERE id=?
                             """,
-                            (now, now, tid),
+                            (unverified_msg, now, now, tid),
                         )
                         interrupted += 1
                 con.commit()

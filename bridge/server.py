@@ -65,6 +65,21 @@ from i18n import (
     t,
 )
 
+class _SecretRedactingFilter(logging.Filter):
+    """Redact known API key/JWT/PEM patterns from every emitted log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            redacted = redact_secrets(rendered)
+            if redacted != rendered:
+                record.msg = redacted
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
 SERVER_LOG_FILE = BASE_DIR / "server.log"
 logging.basicConfig(
     level=logging.INFO,
@@ -74,6 +89,8 @@ logging.basicConfig(
         logging.FileHandler(SERVER_LOG_FILE, encoding="utf-8"),
     ],
 )
+for _h in logging.getLogger().handlers:
+    _h.addFilter(_SecretRedactingFilter())
 log = logging.getLogger("alexa_bridge")
 
 
@@ -111,6 +128,7 @@ REQUIRE_ALEXA_SKILL_ID = os.environ.get(
 MAX_CONCURRENT_TASKS = max(1, int(os.environ.get("MAX_CONCURRENT_TASKS", "2") or "2"))
 NOTIFY_SECRET = os.environ.get("NOTIFY_SECRET", "").strip()
 REQUIRE_NOTIFY_SECRET = os.environ.get("REQUIRE_NOTIFY_SECRET", "false").strip().lower() not in ("0", "false", "no", "off")
+ALEXA_DEFAULT_PERMISSION_PROFILE = normalize_permission_profile(os.environ.get("ALEXA_DEFAULT_PERMISSION_PROFILE", "trusted"))
 
 VOICEMONKEY_TOKEN = os.environ.get("VOICEMONKEY_TOKEN", "").strip()
 VOICEMONKEY_DEVICE = os.environ.get("VOICEMONKEY_DEVICE", "").strip()
@@ -573,7 +591,7 @@ NON_RETRYABLE_ERROR_CLASSES = frozenset({"sandbox", "cancelled", "config"})
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.7.1"
+    server_version = "AlexaAgentBridge/1.7.2"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
@@ -657,7 +675,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.7.1",
+                    "version": "1.7.2",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -950,9 +968,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"error": "Forbidden"})
             return
         idem_key = str(self.headers.get("Idempotency-Key") or "").strip()
-        if idem_key and not TASK_STORE.consume_request_id(f"retry:{task_id}:{idem_key}", ttl_seconds=300.0):
-            self._send_json(409, {"error": "Duplicate retry request."})
-            return
+        scoped_key = f"retry:{task_id}:{idem_key}" if idem_key else ""
+        if scoped_key:
+            claim_state, cached_json = TASK_STORE.claim_request_id(scoped_key, ttl_seconds=300.0)
+            if claim_state == "cached":
+                body = json.loads(cached_json)
+                body["replayed"] = True
+                self._send_json(200, body)
+                return
+            if claim_state == "in_flight":
+                self._send_json(409, {"error": "Duplicate retry request."})
+                return
         orig = TASK_STORE.get_task(task_id)
         if not orig:
             self._send_json(404, {"error": "Task not found"})
@@ -974,7 +1000,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
             origin=f"retry:#{task_id}",
             permission_profile=orig_profile,
         )
-        self._send_json(202, {"ok": True, "taskId": new_id, "task": TASK_STORE.get_task(new_id)})
+        resp_body = {"ok": True, "taskId": new_id, "task": TASK_STORE.get_task(new_id)}
+        if scoped_key:
+            TASK_STORE.attach_request_task(scoped_key, new_id)
+            TASK_STORE.store_request_response(scoped_key, resp_body, ttl_seconds=300.0)
+        self._send_json(202, resp_body)
 
     def _handle_cancel_task_api(self, task_id: int) -> None:
         if not self._authorized_notify():
@@ -994,9 +1024,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         locale_data: dict[str, Any],
         backend_override: str = "",
         origin: str = "alexa",
-        permission_profile: str = "trusted",
+        permission_profile: str = "",
     ) -> int:
-        profile = normalize_permission_profile(permission_profile)
+        default_prof = ALEXA_DEFAULT_PERMISSION_PROFILE if origin == "alexa" else "trusted"
+        profile = normalize_permission_profile(permission_profile or default_prof)
         created = TASK_STORE.create_task(
             backend=backend_override or DEFAULT_BACKEND,
             project=project_name,
@@ -1005,6 +1036,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             permission_profile=profile,
         )
         task_id = int(created["id"])
+        active_rid = getattr(self, "_active_alexa_req_id", "")
+        if origin == "alexa" and active_rid:
+            TASK_STORE.attach_request_task(active_rid, task_id)
         # Hold manual_approval tasks in queued until explicitly approved via POST /tasks/<id>/approve.
         if profile != "manual_approval":
             TASK_SCHEDULER.submit(
@@ -1566,7 +1600,7 @@ def main() -> None:
         projects = _list_all_projects(backend)
         server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
         log.info(
-            "Alexa Agent Bridge v1.7.1 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
+            "Alexa Agent Bridge v1.7.2 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
             HOST,
             PORT,
             backend.name,

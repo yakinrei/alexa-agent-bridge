@@ -1,7 +1,7 @@
 {
   "name": "alexa-agent-bridge",
   "displayName": "Alexa Agent Bridge",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Real-time multi-agent orchestration bridge with Alexa voice adapter (cryptographic verification, status/cancel voice intents, unlimited local alexa-remote2 TTS), Tailscale Funnel support, SQLite queue with concurrency control, per-task logs, SSE monitoring UI (13 locales), and CLI sandbox guardrails.",
   "author": {
     "name": "yakinrei",

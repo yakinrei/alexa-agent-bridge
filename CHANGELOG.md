@@ -2,6 +2,15 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.7.2 Legacy PID Safety, Log Redaction & Idempotency Links (Round 6 Fixes)
+
+### Safety & Reliability
+- **Never kill unverified legacy PIDs (`pid_started_at IS NULL`):** `reconcile_on_boot()` now terminates orphan PIDs *only* when a saved creation timestamp positively matches the live OS process; legacy rows with `pid_started_at=NULL` are marked `interrupted` without signaling the PID.
+- **POSIX process-group guard:** `_terminate_orphan_pid()` only uses `os.killpg()` when the target process group differs from the bridge's own group; otherwise signals only the individual PID.
+- **Global log redaction filter + JWT/PEM patterns:** `_SecretRedactingFilter` scrubs all emitted log lines (including `last_result.error` before persistence), and `redact_secrets()` now also catches JWTs and PEM private keys.
+- **Task-linked idempotency & cached retry responses:** `consumed_requests` now includes `task_id` (linked on Alexa task creation for crash reconciliation), and `POST /tasks/<id>/retry` replays cached `200` JSON (`replayed: true`) for duplicate `Idempotency-Key` calls.
+- **Configurable Alexa default profile (`ALEXA_DEFAULT_PERMISSION_PROFILE`):** allows operators to opt into `restricted` or `manual_approval` as the default for voice-originated orders.
+
 ## 2026-12-30 — v1.7.1 Threat-Model Hardening (Round 5 Fixes)
 
 ### P0 Fail-Closed Security Guards

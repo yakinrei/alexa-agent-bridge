@@ -1391,10 +1391,12 @@ class TestV17SecurityAndRaces(unittest.TestCase):
                     self.assertEqual(retried["permissionProfile"], "manual_approval")
                     self.assertEqual(retried["errorClass"], "awaiting_approval")
 
-                    # Duplicate Idempotency-Key retry returns 409
-                    with self.assertRaises(urllib.error.HTTPError) as ctx:
-                        urllib.request.urlopen(req_ma, timeout=5)
-                    self.assertEqual(ctx.exception.code, 409)
+                    # Duplicate Idempotency-Key retry replays cached 200 response with same taskId
+                    with urllib.request.urlopen(req_ma, timeout=5) as resp_dup:
+                        self.assertEqual(resp_dup.status, 200)
+                        dup_data = json.loads(resp_dup.read().decode("utf-8"))
+                    self.assertTrue(dup_data["replayed"])
+                    self.assertEqual(dup_data["taskId"], retried["id"])
 
                     # Restricted profile preserved
                     req_res = urllib.request.Request(
@@ -1554,6 +1556,54 @@ class TestRound5Adversarial(unittest.TestCase):
         res = be.run_task("p", "t", "x", "x", "tag", {}, lambda _: False, permission_profile="restricted")
         self.assertFalse(res.ok)
         self.assertEqual(res.error_class, "sandbox")
+
+
+class TestRound6Fixes(unittest.TestCase):
+    def test_legacy_null_pid_started_at_never_terminated(self) -> None:
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            t = store.create_task(backend="dsh", project="Arena", task_text="legacy")
+            store.mark_running(t["id"])
+            # Simulate legacy row with live PID but NULL pid_started_at
+            with store._lock:
+                con = store._connect()
+                con.execute("UPDATE tasks SET pid=?, pid_started_at=NULL WHERE id=?", (os.getpid(), t["id"]))
+                con.commit()
+                con.close()
+            with patch.object(store, "_terminate_orphan_pid") as mock_kill:
+                interrupted, orphaned = store.reconcile_on_boot(terminate_orphans=True)
+            mock_kill.assert_not_called()
+            self.assertEqual(interrupted, 1)
+            self.assertEqual(orphaned, 0)
+            rec = store.get_task(t["id"])
+            self.assertEqual(rec["errorClass"], "interrupted")
+            self.assertIn("no creation timestamp", rec["errorMessage"])
+
+    def test_jwt_pem_redaction_and_log_filter(self) -> None:
+        import logging
+        jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
+        out = sandbox.redact_secrets(f"token={jwt}\nkey={pem}")
+        self.assertNotIn("eyJhbGciOi", out)
+        self.assertNotIn("BEGIN RSA PRIVATE KEY", out)
+        self.assertIn("[REDACTED]", out)
+
+        filt = server._SecretRedactingFilter()
+        rec = logging.LogRecord("test", logging.ERROR, "", 1, "failed with %s", (jwt,), None)
+        self.assertTrue(filt.filter(rec))
+        self.assertNotIn("eyJhbGciOi", rec.getMessage())
+        self.assertIn("[REDACTED]", rec.getMessage())
+
+    def test_attach_request_task_link_saved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            state, _ = store.claim_request_id("req-link-1", ttl_seconds=60)
+            self.assertEqual(state, "claimed")
+            store.attach_request_task("req-link-1", 42)
+            rec = store.get_request_record("req-link-1")
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["taskId"], 42)
 
 
 if __name__ == "__main__":
