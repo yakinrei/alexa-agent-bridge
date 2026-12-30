@@ -3,7 +3,10 @@
 | Symptom | Likely Cause | Fix |
 |---|---|---|
 | *"There was a problem with the requested skill's response"* + `502 Bad Gateway` | `server.py` is stopped or crashed | Run `bridge\scripts\Start.bat` or `AutoHeal.bat`; check `bridge\server.log`. |
-| `HTTP 530` / DNS error on tunnel URL | Cloudflare quick tunnel restarted and URL changed | Run `bridge\scripts\start.ps1` (updates Amazon endpoint via ASK CLI automatically). |
+| `HTTP 530` / DNS `NXDOMAIN` (`Status=3`) on `trycloudflare.com` | Cloudflare Quick Tunnel DNS publication degraded or rate-limited | Switch to a fixed HTTPS URL with Tailscale Funnel (`TUNNEL_PROVIDER=tailscale`), or wait and re-run `start.ps1`. |
+| `Voice Monkey HTTP 429 MONTHLY_QUOTA_EXCEEDED` | Monthly free quota exhausted on Voice Monkey | Switch to unlimited local Echo TTS (`bridge\scripts\LoginAlexaLocal.bat`, `TTS_PROVIDER=auto`). |
+| Local `alexa-remote2` daemon shows `loginRequired: true` | Amazon invalidated the session cookie | Complete the login in the browser tab opened automatically by the daemon, or run `bridge\scripts\LoginAlexaLocal.bat`. |
+| Tailscale Funnel login page asks to enable Funnel | Funnel not yet enabled on your tailnet | Click the URL printed by `tailscale funnel --bg --https=443 http://127.0.0.1:8787` once, and ensure Amazon endpoint uses `sslCertificateType: "Trusted"`. |
 | `EXCEEDED_MAX_REPROMPTS` in `server.log` | Reply didn't match a carrier phrase or `PROJECT_NAME` slot | Use the 2-step flow (*"open protocol"* → project name → order) or regenerate model with `build_model.py --discover`. |
 | Echo says *"no text in announcement"* or stays silent | Voice Monkey v3 Alexa Routine is missing or `From` Echo isn't selected | Follow `references/voice-monkey.md` to create and save the `VM Speakers` routine. |
 | `Voice Monkey HTTP 401` | Wrong token or API v2/v3 mismatch | v3 uses `Authorization: Bearer <token>` and `speech` field; verify `VOICEMONKEY_API_VERSION`. |
