@@ -1076,5 +1076,121 @@ class TestV15ContractsAndReplay(unittest.TestCase):
             self.assertIn("--tmpfs", wrapped)
 
 
+class TestV16Reliability(unittest.TestCase):
+    def test_pid_reconciliation_on_boot(self) -> None:
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            t_alive = store.create_task(backend="dsh", project="Arena", task_text="alive")
+            store.mark_running(t_alive["id"])
+            store.set_pid(t_alive["id"], os.getpid())
+
+            t_dead = store.create_task(backend="dsh", project="Docs", task_text="dead")
+            store.mark_running(t_dead["id"])
+            store.set_pid(t_dead["id"], 99999999)
+
+            interrupted, alive = store.reconcile_on_boot()
+            self.assertEqual(interrupted, 1)
+            self.assertEqual(alive, 1)
+            self.assertEqual(store.get_task(t_alive["id"])["status"], "running")
+            self.assertEqual(store.get_task(t_dead["id"])["errorClass"], "interrupted")
+
+    def test_single_instance_lock_blocks_second_process(self) -> None:
+        from instance_lock import InstanceLock, InstanceLockError
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / ".server.lock"
+            l1 = InstanceLock(lock_path)
+            l2 = InstanceLock(lock_path)
+            l1.acquire()
+            try:
+                with self.assertRaises(InstanceLockError):
+                    l2.acquire()
+            finally:
+                l1.release()
+            l2.acquire()
+            l2.release()
+
+    def test_smart_retry_skips_config_errors(self) -> None:
+        calls = []
+
+        class ConfigErrorBackend:
+            name = "claude"
+
+            def resolve_project(self, project_name, overrides=None, default_target=""):
+                return "C:\\tmp\\demo"
+
+            def run_task(self, **kwargs):
+                calls.append(kwargs["task"])
+                return TaskResult(ok=False, error="claude binary not found", error_class="config")
+
+        with patch.object(server, "AUTO_HEAL_ON_ERROR", True), patch.object(
+            server, "_select_backend_for_project", return_value=ConfigErrorBackend()
+        ), patch.object(server, "_refresh_env_once") as mock_heal, patch.object(
+            server, "speak_via_voicemonkey"
+        ):
+            server.dispatch_task("demo", "run tests", load_locale("en-US")[1])
+
+        self.assertEqual(len(calls), 1)
+        mock_heal.assert_not_called()
+
+    def test_manual_retry_endpoint_and_proxy_block(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            sched = server.TaskScheduler(max_concurrent=1)
+            t_fail = store.create_task(backend="dsh", project="Arena", task_text="build app", origin="api")
+            store.finish_task(t_fail["id"], "failed", error_class="agent_exit", error_message="boom")
+            t_run = store.create_task(backend="dsh", project="Docs", task_text="still running", origin="api")
+            store.mark_running(t_run["id"])
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(server, "TASK_STORE", store), patch.object(
+                    server, "TASK_SCHEDULER", sched
+                ), patch.object(server, "NOTIFY_SECRET", ""), patch.object(
+                    server, "dispatch_task"
+                ):
+                    # Proxied retry MUST return 403
+                    req_proxy = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/{t_fail['id']}/retry",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json", "Tailscale-Funnel-Request": "?1"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req_proxy, timeout=5)
+                    self.assertEqual(ctx.exception.code, 403)
+
+                    # Retrying an active task returns 409
+                    req_act = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/{t_run['id']}/retry",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                        urllib.request.urlopen(req_act, timeout=5)
+                    self.assertEqual(ctx2.exception.code, 409)
+
+                    # Retrying a failed task returns 202 and queues a new task
+                    req_ok = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/{t_fail['id']}/retry",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_ok, timeout=5) as resp:
+                        self.assertEqual(resp.status, 202)
+                        data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(data["task"]["project"], "Arena")
+                    self.assertEqual(data["task"]["task"], "build app")
+                    self.assertTrue(data["task"]["origin"].startswith("retry:#"))
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

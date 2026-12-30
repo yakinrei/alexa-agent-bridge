@@ -30,11 +30,20 @@ PLUGIN_ROOT = BASE_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+from alexa_intents import (
+    build_agent_prompt as _build_agent_prompt_helper,
+    build_alexa_response,
+    format_starting_speech as _format_starting_speech_helper,
+    format_status_speech as _format_status_speech_helper,
+    match_project_alias as _match_project_alias,
+)
 from alexa_security import AlexaVerificationError, HAS_CRYPTOGRAPHY, verify_alexa_request
 from backends import BACKEND_CLASSES, get_backend
 from backends.base import AgentBackend, create_project_folder
+from instance_lock import InstanceLock, InstanceLockError
 from sandbox import classify_error, get_docker_status, get_sandbox_config, set_sandbox_config
 from task_store import EventBus, TaskScheduler, TaskStore
+from tts import is_within_quiet_hours, speak_text as _speak_text
 from i18n import (
     SUPPORTED_ALEXA_LOCALES,
     extract_agent_override,
@@ -259,216 +268,6 @@ def _resolve_target(project_name: str, backend: AgentBackend, overrides: dict[st
     return DEFAULT_PROJECT_ID if backend.name == "antigravity" else ""
 
 
-def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 15.0) -> dict[str, Any]:
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req_headers = {"Content-Type": "application/json", **headers}
-    req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        body = resp.read().decode("utf-8")
-        return json.loads(body) if body else {}
-
-
-def _read_live_tts_settings() -> dict[str, Any]:
-    """Read live TTS provider settings from env / bridge/.env without requiring restart."""
-    values: dict[str, str] = {}
-    env_path = BASE_DIR / ".env"
-    if env_path.is_file():
-        try:
-            for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
-                s = raw_line.strip()
-                if not s or s.startswith("#") or "=" not in s:
-                    continue
-                k, v = s.split("=", 1)
-                values[k.strip()] = v.strip().strip('"').strip("'")
-        except OSError:
-            pass
-
-    def pick(key: str, default: str = "") -> str:
-        return (values.get(key) or os.environ.get(key, "") or default).strip()
-
-    provider = pick("TTS_PROVIDER", "auto").lower()
-    if provider not in ("auto", "alexa_remote", "voicemonkey", "windows_tts"):
-        provider = "auto"
-    remote_port = pick("ALEXA_REMOTE_PORT", "8788") or "8788"
-    return {
-        "provider": provider,
-        "alexa_remote_url": pick("ALEXA_REMOTE_URL", f"http://127.0.0.1:{remote_port}/announce"),
-        "alexa_remote_device": pick("ALEXA_REMOTE_DEVICE", ""),
-        "alexa_remote_mode": "announcement" if pick("ALEXA_REMOTE_MODE", "speak").lower() == "announcement" else "speak",
-        "fallback_windows": pick("TTS_FALLBACK_WINDOWS", "false").lower() in ("1", "true", "yes", "on"),
-        "vm_token": pick("VOICEMONKEY_TOKEN", ""),
-        "vm_device": pick("VOICEMONKEY_DEVICE", ""),
-        "vm_api_version": pick("VOICEMONKEY_API_VERSION", "v3").lower(),
-        "vm_url": pick("VOICEMONKEY_URL", ""),
-    }
-
-
-def _send_via_alexa_remote(clean_text: str, settings: dict[str, Any]) -> bool:
-    payload: dict[str, Any] = {
-        "speech": clean_text,
-        "mode": settings["alexa_remote_mode"],
-    }
-    if settings["alexa_remote_device"]:
-        payload["device"] = settings["alexa_remote_device"]
-    url = settings["alexa_remote_url"]
-    reload_url = re.sub(r"/announce/?$", "/reload", url, flags=re.IGNORECASE)
-
-    for attempt in (1, 2):
-        try:
-            _http_post_json(url, payload, {}, timeout=8.0)
-            if attempt > 1:
-                log.info("Local alexa-remote2 recovered after one-shot /reload retry.")
-            log.info("Local alexa-remote2 announcement sent (%d chars).", len(clean_text))
-            return True
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
-            login_required = False
-            try:
-                login_required = bool(json.loads(body).get("loginRequired"))
-            except Exception:
-                pass
-            if login_required:
-                log.warning("Local alexa-remote2 requires browser login (daemon opens page automatically).")
-                return False
-            log.warning("Local alexa-remote2 HTTP %s (attempt %d/2): %s", exc.code, attempt, body[:200])
-            if attempt == 1 and exc.code in (500, 503):
-                try:
-                    _http_post_json(reload_url, {}, {}, timeout=10.0)
-                except Exception as rel_exc:
-                    log.warning("Local alexa-remote2 /reload failed: %s", rel_exc)
-                    return False
-                continue
-            return False
-        except Exception as exc:
-            log.warning("Local alexa-remote2 unavailable: %s", exc)
-            return False
-    return False
-
-
-def _send_via_windows_tts(clean_text: str) -> bool:
-    import base64
-    import subprocess
-
-    if os.name != "nt":
-        return False
-    b64 = base64.b64encode(clean_text.encode("utf-8")).decode("ascii")
-    ps = (
-        "Add-Type -AssemblyName System.Speech; "
-        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        "$t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:ALEXA_TTS_B64)); "
-        "$s.Speak($t)"
-    )
-    try:
-        env = {**os.environ, "ALEXA_TTS_B64": b64}
-        subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
-            env=env,
-            timeout=25,
-            check=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        log.info("Windows TTS fallback spoken (%d chars).", len(clean_text))
-        return True
-    except Exception as exc:
-        log.warning("Windows TTS fallback failed: %s", exc)
-        return False
-
-
-def _send_via_voicemonkey_http(clean_text: str, settings: dict[str, Any]) -> bool:
-    token = settings["vm_token"]
-    device = settings["vm_device"]
-    if not token or not device:
-        log.warning("Voice Monkey not configured (missing VOICEMONKEY_TOKEN or VOICEMONKEY_DEVICE).")
-        return False
-
-    if settings["vm_api_version"] == "v2":
-        url = settings["vm_url"] or "https://api-v2.voicemonkey.io/announcement"
-        payload: dict[str, Any] = {
-            "token": token,
-            "device": device,
-            "text": clean_text,
-        }
-        headers: dict[str, str] = {}
-    else:
-        url = settings["vm_url"] or "https://api-v3.voicemonkey.io/announce"
-        payload = {
-            "device": device,
-            "speech": clean_text,
-        }
-        headers = {"Authorization": f"Bearer {token}"}
-
-    try:
-        _http_post_json(url, payload, headers, timeout=15.0)
-        log.info("Voice Monkey announcement sent (%d chars).", len(clean_text))
-        return True
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        log.error("Voice Monkey HTTP %s: %s", exc.code, body[:300])
-        return False
-    except Exception as exc:
-        log.error("Voice Monkey request failed: %s", exc)
-        return False
-
-
-def speak_via_voicemonkey(text: str, force: bool = False) -> bool:
-    """Dispatch a TTS announcement using the configured local/unlimited or cloud provider."""
-    clean_text = " ".join(text.strip().split())
-    if not clean_text:
-        return False
-
-    if not force:
-        shared = load_shared_notifier_config()
-        if shared.get("enabled") is False:
-            log.info("Skipping announcement (notifier disabled in shared config.json).")
-            return False
-        if is_within_quiet_hours(shared.get("quietHours")):
-            log.info("Skipping announcement (quietHours active).")
-            return False
-
-    settings = _read_live_tts_settings()
-    provider = settings["provider"]
-    if provider == "alexa_remote":
-        order = ["alexa_remote"]
-    elif provider == "windows_tts":
-        order = ["windows_tts"]
-    elif provider == "voicemonkey":
-        order = ["voicemonkey", "alexa_remote"]
-    else:
-        order = ["alexa_remote", "voicemonkey"]
-
-    if settings["fallback_windows"] and "windows_tts" not in order:
-        order.append("windows_tts")
-
-    for target in order:
-        if target == "alexa_remote" and _send_via_alexa_remote(clean_text, settings):
-            return True
-        if target == "voicemonkey" and _send_via_voicemonkey_http(clean_text, settings):
-            return True
-        if target == "windows_tts" and _send_via_windows_tts(clean_text):
-            return True
-    return False
-
-
-def build_alexa_response(
-    speech: str,
-    end_session: bool = True,
-    card_title: str = "Alexa Agent Bridge",
-    reprompt: str = "",
-    session_attributes: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    resp: dict[str, Any] = {
-        "outputSpeech": {"type": "PlainText", "text": speech},
-        "card": {"type": "Simple", "title": card_title, "content": speech},
-        "shouldEndSession": end_session,
-    }
-    if not end_session and reprompt:
-        resp["reprompt"] = {"outputSpeech": {"type": "PlainText", "text": reprompt}}
-    body: dict[str, Any] = {"version": "1.0", "response": resp}
-    if session_attributes is not None:
-        body["sessionAttributes"] = session_attributes
-    return body
-
-
 def _build_agent_prompt(
     task: str,
     project_name: str,
@@ -476,19 +275,14 @@ def _build_agent_prompt(
     locale_data: dict[str, Any],
     backend_name: str,
 ) -> str:
-    """Append a concise spoken-summary instruction in the user's locale."""
-    summary_instr = str(locale_data.get("agent_summary_instruction", "")).strip()
-    if backend_name == "antigravity":
-        notify_url = f"http://127.0.0.1:{PORT}/notify"
-        secret_note = " Include header X-Notify-Secret from NOTIFY_SECRET env." if NOTIFY_SECRET else ""
-        return (
-            f"{task}\n\n"
-            f"[Origin: Alexa | Project: {project_name} | Tag: {tag_id}]\n"
-            f"{summary_instr} POST JSON to {notify_url}{secret_note} with body "
-            f'{{"conversationId": "{tag_id}", "project": "{project_name}", "text": "<summary>"}}.'
-        )
-    # CLI backends (dsh / claude / codex) return stdout directly.
-    return f"{task}\n\n{summary_instr}"
+    return _build_agent_prompt_helper(
+        task, project_name, tag_id, locale_data, backend_name, port=PORT, notify_secret=NOTIFY_SECRET
+    )
+
+
+def speak_via_voicemonkey(text: str, force: bool = False) -> bool:
+    """Dispatch a TTS announcement using the configured local/unlimited or cloud provider."""
+    return _speak_text(text, base_dir=BASE_DIR, load_shared_config=load_shared_notifier_config, force=force)
 
 
 def _announce_result(
@@ -631,8 +425,8 @@ def _run_with_one_shot_heal(
             project_name,
             last_result.error,
         )
-        # Do not retry sandbox violations or explicit cancellations.
-        if err_class in ("sandbox", "cancelled"):
+        # Do not retry deterministic failures (sandbox, explicit cancel, missing CLI/config).
+        if err_class in NON_RETRYABLE_ERROR_CLASSES:
             return False, last_result.summary, last_result.already_notified, backend.name, False, err_class, last_result.error, raw_out
         if attempt < max_attempts:
             log.info("[AUTO-HEAL] Reloading bridge/.env and project map, then retrying once...")
@@ -746,8 +540,11 @@ def dispatch_create_project(
     )
 
 
+NON_RETRYABLE_ERROR_CLASSES = frozenset({"sandbox", "cancelled", "config"})
+
+
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.5"
+    server_version = "AlexaAgentBridge/1.6"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
@@ -817,7 +614,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.5.0",
+                    "version": "1.6.0",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -978,6 +775,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if m_cancel:
             self._handle_cancel_task_api(int(m_cancel.group(1)))
             return
+        m_retry = re.match(r"^/tasks/(\d+)/retry$", route)
+        if m_retry:
+            self._handle_retry_task_api(int(m_retry.group(1)))
+            return
         self._send_json(404, {"error": "Not found"})
 
     def _handle_create_task_api(self, data: dict[str, Any]) -> None:
@@ -1046,6 +847,31 @@ class BridgeHandler(BaseHTTPRequestHandler):
         result = TASK_STORE.clear_finished_tasks()
         self._send_json(200, {"ok": True, **result})
 
+    def _handle_retry_task_api(self, task_id: int) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        orig = TASK_STORE.get_task(task_id)
+        if not orig:
+            self._send_json(404, {"error": "Task not found"})
+            return
+        if orig.get("status") in ("queued", "running"):
+            self._send_json(409, {"error": "Task is already active."})
+            return
+        project_name = str(orig.get("project") or "").strip()
+        task_text = str(orig.get("task") or "").strip()
+        orig_backend = str(orig.get("backend") or "").strip().lower()
+        be_override = orig_backend if orig_backend in BACKEND_CLASSES and orig_backend != DEFAULT_BACKEND else ""
+        _, loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
+        new_id = self._start_task(
+            project_name,
+            task_text,
+            loc,
+            backend_override=be_override,
+            origin=f"retry:#{task_id}",
+        )
+        self._send_json(202, {"ok": True, "taskId": new_id, "task": TASK_STORE.get_task(new_id)})
+
     def _handle_cancel_task_api(self, task_id: int) -> None:
         if not self._authorized_notify():
             self._send_json(403, {"error": "Forbidden"})
@@ -1108,34 +934,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
         backend_override: str,
         task_id: int | None = None,
     ) -> str:
-        spoken = display_project_name(project_name) if project_name else ""
-        if backend_override:
-            agent_label = get_agent_display_name(backend_override, loc)
-            if spoken and loc.get("speech", {}).get("starting_agent"):
-                base = t(loc, "starting_agent", name=spoken, agent=agent_label)
-            elif not spoken and loc.get("speech", {}).get("starting_default_agent"):
-                base = t(loc, "starting_default_agent", agent=agent_label)
-            else:
-                base = t(loc, "starting", name=spoken) if spoken else t(loc, "starting_default")
-        else:
-            base = t(loc, "starting", name=spoken) if spoken else t(loc, "starting_default")
-        if task_id is not None and loc.get("speech", {}).get("task_id_suffix"):
-            return f"{base} {t(loc, 'task_id_suffix', id=task_id)}".strip()
-        return base
+        return _format_starting_speech_helper(
+            project_name, loc, backend_override, display_name_fn=display_project_name, task_id=task_id
+        )
 
     def _format_status_speech(self, task_obj: dict[str, Any], loc: dict[str, Any]) -> str:
-        labels = loc.get("status_labels", {}) if isinstance(loc.get("status_labels"), dict) else {}
-        raw_status = str(task_obj.get("status") or "")
-        status_label = str(labels.get(raw_status) or raw_status)
-        spoken_proj = display_project_name(str(task_obj.get("project") or "")) or "default"
-        detail = ""
-        if raw_status == "done" and task_obj.get("summary"):
-            detail = str(task_obj["summary"]).strip()
-        elif raw_status == "failed" and task_obj.get("errorMessage"):
-            detail = str(task_obj["errorMessage"]).strip()
-        elif raw_status == "failed" and task_obj.get("errorClass"):
-            detail = str(task_obj["errorClass"]).strip()
-        return t(loc, "status_task", id=task_obj["id"], project=spoken_proj, status=status_label, detail=detail).strip()
+        return _format_status_speech_helper(task_obj, loc, display_name_fn=display_project_name)
 
     def _handle_alexa(self, raw_bytes: bytes, data: dict[str, Any]) -> None:
         if VERIFY_ALEXA_SIGNATURE:
@@ -1605,70 +1409,69 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self._send_json(200 if ok else 502, {"ok": ok, "text": text})
 
 
-def _match_project_alias(raw_name: str, projects_map: dict[str, str], cutoff: float = 0.78) -> str:
-    key = normalize_key(raw_name)
-    if not key or not projects_map:
-        return ""
-    if key in projects_map:
-        return key
-    close = difflib.get_close_matches(key, projects_map.keys(), n=1, cutoff=cutoff)
-    if close:
-        log.info("Fuzzy matched project '%s' -> '%s'", raw_name, close[0])
-        return close[0]
-    return ""
-
-
 def main() -> None:
-    interrupted = TASK_STORE.mark_interrupted_on_boot()
-    if interrupted:
-        log.warning("Marked %d leftover running task(s) as interrupted after restart.", interrupted)
-    queued = TASK_STORE.get_queued_tasks()
-    if queued:
-        _, default_loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
-        for q_task in queued:
-            qid = int(q_task["id"])
-            q_proj = str(q_task.get("project") or "")
-            q_text = str(q_task.get("task") or "")
-            q_backend = str(q_task.get("backend") or "")
-            q_origin = str(q_task.get("origin") or "alexa")
-            be_override = q_backend if q_backend and q_backend != DEFAULT_BACKEND else ""
-            TASK_SCHEDULER.submit(
-                qid,
-                q_proj,
-                lambda _p=q_proj, _t=q_text, _b=be_override, _id=qid, _o=q_origin: dispatch_task(
-                    _p, _t, default_loc, _b, _id, _o
-                ),
-            )
-        log.info("Recovered %d queued task(s) after restart.", len(queued))
-    backend = get_backend(DEFAULT_BACKEND)
-    projects = _list_all_projects(backend)
-    server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
-    log.info(
-        "Alexa Agent Bridge v1.5 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
-        HOST,
-        PORT,
-        backend.name,
-        BRIDGE_LOCALE,
-        VERIFY_ALEXA_SIGNATURE,
-        REQUIRE_ALEXA_SKILL_ID,
-        MAX_CONCURRENT_TASKS,
-        get_sandbox_config()["mode"],
-        HOST,
-        PORT,
-    )
-    if not VERIFY_ALEXA_SIGNATURE:
-        log.warning("SECURITY WARNING: VERIFY_ALEXA_SIGNATURE=false — Alexa signature checks are DISABLED.")
-    if not ALEXA_SKILL_ID:
-        if REQUIRE_ALEXA_SKILL_ID:
-            log.warning("SECURITY WARNING: ALEXA_SKILL_ID is empty and REQUIRE_ALEXA_SKILL_ID=true — /alexa will reject all requests (HTTP 403).")
-        else:
-            log.warning("SECURITY WARNING: ALEXA_SKILL_ID is empty — applicationId restriction is disabled.")
-    log.info("Discovered projects (%d): %s", len(projects), sorted(projects.keys())[:30])
+    lock = InstanceLock(BASE_DIR / ".server.lock")
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        log.info("Shutting down...")
-        server.server_close()
+        lock.acquire()
+    except InstanceLockError as exc:
+        log.error("%s", exc)
+        sys.exit(2)
+
+    try:
+        interrupted, alive = TASK_STORE.reconcile_on_boot()
+        if interrupted:
+            log.warning("Marked %d leftover running task(s) as interrupted after restart.", interrupted)
+        if alive:
+            log.info("Detected %d task(s) whose OS PID is still alive after restart.", alive)
+        queued = TASK_STORE.get_queued_tasks()
+        if queued:
+            _, default_loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
+            for q_task in queued:
+                qid = int(q_task["id"])
+                q_proj = str(q_task.get("project") or "")
+                q_text = str(q_task.get("task") or "")
+                q_backend = str(q_task.get("backend") or "")
+                q_origin = str(q_task.get("origin") or "alexa")
+                be_override = q_backend if q_backend and q_backend != DEFAULT_BACKEND else ""
+                TASK_SCHEDULER.submit(
+                    qid,
+                    q_proj,
+                    lambda _p=q_proj, _t=q_text, _b=be_override, _id=qid, _o=q_origin: dispatch_task(
+                        _p, _t, default_loc, _b, _id, _o
+                    ),
+                )
+            log.info("Recovered %d queued task(s) after restart.", len(queued))
+        backend = get_backend(DEFAULT_BACKEND)
+        projects = _list_all_projects(backend)
+        server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
+        log.info(
+            "Alexa Agent Bridge v1.6 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
+            HOST,
+            PORT,
+            backend.name,
+            BRIDGE_LOCALE,
+            VERIFY_ALEXA_SIGNATURE,
+            REQUIRE_ALEXA_SKILL_ID,
+            MAX_CONCURRENT_TASKS,
+            get_sandbox_config()["mode"],
+            HOST,
+            PORT,
+        )
+        if not VERIFY_ALEXA_SIGNATURE:
+            log.warning("SECURITY WARNING: VERIFY_ALEXA_SIGNATURE=false — Alexa signature checks are DISABLED.")
+        if not ALEXA_SKILL_ID:
+            if REQUIRE_ALEXA_SKILL_ID:
+                log.warning("SECURITY WARNING: ALEXA_SKILL_ID is empty and REQUIRE_ALEXA_SKILL_ID=true — /alexa will reject all requests (HTTP 403).")
+            else:
+                log.warning("SECURITY WARNING: ALEXA_SKILL_ID is empty — applicationId restriction is disabled.")
+        log.info("Discovered projects (%d): %s", len(projects), sorted(projects.keys())[:30])
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            log.info("Shutting down...")
+            server.server_close()
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

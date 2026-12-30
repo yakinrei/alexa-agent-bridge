@@ -2,6 +2,18 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.6 Reliability, Modularity & Live Docker Verification
+
+### Reliability & Safety
+- **PID reconciliation on boot (`reconcile_on_boot()` in `bridge/task_store.py`):** checks whether recorded OS PIDs are still alive before marking leftover `running` tasks as `interrupted`.
+- **Single-instance file lock (`bridge/instance_lock.py`):** OS-level non-blocking lock (`msvcrt` / `fcntl`) on `bridge/.server.lock` prevents two `server.py` processes from sharing the same `tasks.db`.
+- **Manual task retry (`POST /tasks/<id>/retry` + Retry button in `/ui`):** one-click re-queueing of `failed` or `cancelled` tasks (blocked externally via proxy).
+- **Smart retry policy (`NON_RETRYABLE_ERROR_CLASSES` in `bridge/server.py`):** skips auto-heal retries for deterministic failures (`sandbox`, `cancelled`, `config`) while keeping one-shot `.env` reload retries for `auth`/`network`/`timeout`/`agent_exit`.
+
+### Architecture & Verification
+- **Modularized `bridge/server.py`:** extracted outbound voice routing into `bridge/tts.py`, Alexa response/formatting helpers into `bridge/alexa_intents.py`, and single-instance locking into `bridge/instance_lock.py`.
+- **Live hardened Docker verification:** verified `sandbox.wrap_command_for_docker()` against Docker Engine (`debian:bookworm-slim`) confirming writable `/workspace`, read-only rootfs, and scrubbed bridge secrets.
+
 ## 2026-12-30 — v1.5 Consolidation (Replay Idempotency, Hardened Docker, Adapter Contracts & Queue Recovery)
 
 ### Security & Isolation

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import queue
 import sqlite3
 import threading
@@ -34,6 +35,41 @@ MAX_OUTPUT_LOG_BYTES = 64 * 1024
 
 def _utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _is_pid_alive(pid: int | None) -> bool:
+    """Return True if an OS process with the given PID currently exists and is running."""
+    if not pid or int(pid) <= 0:
+        return False
+    pid_i = int(pid)
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            process_query_limited = 0x1000
+            still_active = 259
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(process_query_limited, False, pid_i)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong(0)
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return int(exit_code.value) == still_active
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid_i, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def _truncate_log_tail(text: str, max_bytes: int = MAX_OUTPUT_LOG_BYTES) -> str:
@@ -430,26 +466,45 @@ class TaskStore:
             finally:
                 con.close()
 
-    def mark_interrupted_on_boot(self) -> int:
-        """Mark leftover running tasks as interrupted while preserving queued tasks for recovery."""
+    def reconcile_on_boot(self) -> tuple[int, int]:
+        """Reconcile leftover running tasks on boot by checking if their PIDs are still alive.
+
+        Returns (interrupted_count, still_alive_count). Queued tasks are untouched so
+        the scheduler can recover them automatically.
+        """
         now = _utc_now_iso()
+        interrupted = 0
+        alive = 0
         with self._lock:
             con = self._connect()
             try:
-                cur = con.execute(
-                    """
-                    UPDATE tasks
-                    SET status='failed', error_class='interrupted',
-                        error_message='Bridge restarted while task was active.',
-                        pid=NULL, updated_at=?, finished_at=?
-                    WHERE status = 'running'
-                    """,
-                    (now, now),
-                )
+                rows = con.execute("SELECT id, pid FROM tasks WHERE status='running'").fetchall()
+                for row in rows:
+                    tid = int(row["id"])
+                    pid = row["pid"]
+                    if pid and _is_pid_alive(int(pid)):
+                        alive += 1
+                        continue
+                    con.execute(
+                        """
+                        UPDATE tasks
+                        SET status='failed', error_class='interrupted',
+                            error_message='Bridge restarted while task was active.',
+                            pid=NULL, updated_at=?, finished_at=?
+                        WHERE id=?
+                        """,
+                        (now, now, tid),
+                    )
+                    interrupted += 1
                 con.commit()
-                return int(cur.rowcount or 0)
             finally:
                 con.close()
+        return interrupted, alive
+
+    def mark_interrupted_on_boot(self) -> int:
+        """Mark leftover running tasks with dead/missing PIDs as interrupted on boot."""
+        interrupted, _alive = self.reconcile_on_boot()
+        return interrupted
 
     def get_queued_tasks(self) -> list[dict[str, Any]]:
         """Return queued tasks oldest-first so the scheduler can recover them after restart."""
