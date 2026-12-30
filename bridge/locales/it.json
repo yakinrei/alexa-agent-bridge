@@ -72,15 +72,11 @@
   "status_samples": [
     "stato",
     "stato attività {task_id}",
-    "stato progetto {project}",
-    "stato {project}",
-    "stato {project} {agent}"
+    "stato progetto {project}"
   ],
   "cancel_samples": [
     "annulla attività {task_id}",
-    "annulla progetto {project}",
-    "annulla {project}",
-    "annulla {project} {agent}"
+    "annulla progetto {project}"
   ],
   "status_labels": {
     "queued": "in coda",

@@ -905,6 +905,18 @@ class TestAlexaEndToEndAndConcurrency(unittest.TestCase):
                     self.assertIn("Tarefa 1.", r3["response"]["outputSpeech"]["text"])
                     self.assertTrue(started.wait(timeout=3.0))
 
+                    # Step 3b: Regression — free-form order misrouted into StatusIntent during awaiting_order
+                    # MUST create a task instead of answering "Não encontrei essa tarefa."
+                    r3b = post_alexa({
+                        "session": {**app, "attributes": r2["sessionAttributes"]},
+                        "request": {
+                            "type": "IntentRequest",
+                            "locale": "pt-BR",
+                            "intent": {"name": "StatusIntent", "slots": {"project": {"value": "verifique o deploy agora"}}},
+                        },
+                    })
+                    self.assertIn("Tarefa 2.", r3b["response"]["outputSpeech"]["text"])
+
                     # Step 4: Bare StatusIntent -> reports running task
                     r4 = post_alexa({
                         "session": app,
@@ -924,7 +936,7 @@ class TestAlexaEndToEndAndConcurrency(unittest.TestCase):
                     self.assertIn("Tarefa 1", r5["response"]["outputSpeech"]["text"])
                     self.assertIn("em execução", r5["response"]["outputSpeech"]["text"])
 
-                    # Step 6: CancelTaskIntent by project
+                    # Step 6: CancelTaskIntent by project (cancels latest active task #2, which was queued)
                     r6 = post_alexa({
                         "session": app,
                         "request": {
@@ -934,6 +946,18 @@ class TestAlexaEndToEndAndConcurrency(unittest.TestCase):
                         },
                     })
                     self.assertIn("cancelada", r6["response"]["outputSpeech"]["text"].lower())
+                    self.assertEqual(tmp_store.get_task(2)["status"], "cancelled")
+
+                    # Step 6b: CancelTaskIntent by task_id=1 (cancels running task #1)
+                    r6b = post_alexa({
+                        "session": app,
+                        "request": {
+                            "type": "IntentRequest",
+                            "locale": "pt-BR",
+                            "intent": {"name": "CancelTaskIntent", "slots": {"task_id": {"value": "1"}}},
+                        },
+                    })
+                    self.assertIn("cancelada", r6b["response"]["outputSpeech"]["text"].lower())
 
                     # Wait briefly for worker to observe cancellation and persist log
                     deadline = time.time() + 3.0

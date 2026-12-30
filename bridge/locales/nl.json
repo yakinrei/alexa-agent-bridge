@@ -65,16 +65,12 @@
   "status_samples": [
     "status",
     "status van taak {task_id}",
-    "status van project {project}",
-    "status {project}",
-    "status {project} {agent}"
+    "status van project {project}"
   ],
   "cancel_samples": [
     "annuleer taak {task_id}",
     "stop taak {task_id}",
-    "annuleer project {project}",
-    "annuleer {project}",
-    "annuleer {project} {agent}"
+    "annuleer project {project}"
   ],
   "status_labels": {
     "queued": "in wachtrij",

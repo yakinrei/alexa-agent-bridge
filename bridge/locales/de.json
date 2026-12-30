@@ -71,15 +71,11 @@
   "status_samples": [
     "status",
     "status von aufgabe {task_id}",
-    "status von projekt {project}",
-    "status {project}",
-    "status {project} {agent}"
+    "status von projekt {project}"
   ],
   "cancel_samples": [
     "aufgabe {task_id} abbrechen",
-    "projekt {project} abbrechen",
-    "{project} abbrechen",
-    "{project} {agent} abbrechen"
+    "projekt {project} abbrechen"
   ],
   "status_labels": {
     "queued": "in Warteschlange",

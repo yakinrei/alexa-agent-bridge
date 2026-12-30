@@ -50,11 +50,7 @@
             "status da tarefa {task_id}",
             "qual o status da tarefa {task_id}",
             "status do projeto {project}",
-            "status de {project}",
-            "status {project}",
-            "status {project} {agent}",
-            "como esta {project}",
-            "como está {project}"
+            "status do protocolo {project}"
           ]
         },
         {
@@ -78,9 +74,7 @@
             "cancela a tarefa {task_id}",
             "parar tarefa {task_id}",
             "cancelar projeto {project}",
-            "cancelar {project}",
-            "cancelar {project} {agent}",
-            "parar {project}"
+            "parar projeto {project}"
           ]
         },
         {

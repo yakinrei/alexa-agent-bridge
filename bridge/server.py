@@ -1313,15 +1313,41 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         if intent_name == "StatusIntent":
             raw_tid = str((slots.get("task_id", {}) or {}).get("value", "") or "").strip()
+            spoken_agent = str((slots.get("agent", {}) or {}).get("value", "") or "").strip()
+            slot_backend = resolve_agent_alias(spoken_agent, loc) if spoken_agent else ""
+            spoken_proj_raw = str((slots.get("project", {}) or {}).get("value", "") or "").strip()
+            log.info("Alexa StatusIntent slots=%s stage=%s selected=%s", slots, stage, selected_project)
+
+            # During 2-step awaiting_order, Alexa often misclassifies free-form orders into StatusIntent.
+            if stage == "awaiting_order" and selected_project and not raw_tid.isdigit() and spoken_proj_raw:
+                ext_backend, clean_proj = extract_agent_override(spoken_proj_raw, loc)
+                eff_be = slot_backend or ext_backend or selected_backend
+                check_map = _list_all_projects(get_backend(eff_be)) if eff_be else projects_map
+                if normalize_key(clean_proj) not in check_map:
+                    final_order = clean_proj if ext_backend else spoken_proj_raw
+                    log.info(
+                        "Alexa 2-step order rescued from StatusIntent -> backend='%s' project='%s' task='%s'",
+                        eff_be or DEFAULT_BACKEND,
+                        selected_project,
+                        final_order,
+                    )
+                    task_id = self._start_task(selected_project, final_order.strip(), loc, backend_override=eff_be)
+                    self._send_json(
+                        200,
+                        build_alexa_response(
+                            self._starting_speech(selected_project, loc, eff_be, task_id=task_id),
+                            end_session=True,
+                            card_title=card_title,
+                        ),
+                    )
+                    return
+
             if raw_tid.isdigit():
                 task_obj = TASK_STORE.get_task(int(raw_tid))
                 speech = self._format_status_speech(task_obj, loc) if task_obj else t(loc, "status_not_found")
                 self._send_json(200, build_alexa_response(speech, end_session=True, card_title=card_title))
                 return
 
-            spoken_agent = str((slots.get("agent", {}) or {}).get("value", "") or "").strip()
-            slot_backend = resolve_agent_alias(spoken_agent, loc) if spoken_agent else ""
-            spoken_proj_raw = str((slots.get("project", {}) or {}).get("value", "") or "").strip()
             if spoken_proj_raw:
                 ext_backend, clean_proj = extract_agent_override(spoken_proj_raw, loc)
                 eff_be = slot_backend or ext_backend
@@ -1346,6 +1372,35 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         if intent_name == "CancelTaskIntent":
             raw_tid = str((slots.get("task_id", {}) or {}).get("value", "") or "").strip()
+            spoken_agent = str((slots.get("agent", {}) or {}).get("value", "") or "").strip()
+            slot_backend = resolve_agent_alias(spoken_agent, loc) if spoken_agent else ""
+            spoken_proj_raw = str((slots.get("project", {}) or {}).get("value", "") or "").strip()
+            log.info("Alexa CancelTaskIntent slots=%s stage=%s selected=%s", slots, stage, selected_project)
+
+            # During 2-step awaiting_order, rescue misclassified free-form orders from CancelTaskIntent too.
+            if stage == "awaiting_order" and selected_project and not raw_tid.isdigit() and spoken_proj_raw:
+                ext_backend, clean_proj = extract_agent_override(spoken_proj_raw, loc)
+                eff_be = slot_backend or ext_backend or selected_backend
+                check_map = _list_all_projects(get_backend(eff_be)) if eff_be else projects_map
+                if normalize_key(clean_proj) not in check_map:
+                    final_order = clean_proj if ext_backend else spoken_proj_raw
+                    log.info(
+                        "Alexa 2-step order rescued from CancelTaskIntent -> backend='%s' project='%s' task='%s'",
+                        eff_be or DEFAULT_BACKEND,
+                        selected_project,
+                        final_order,
+                    )
+                    task_id = self._start_task(selected_project, final_order.strip(), loc, backend_override=eff_be)
+                    self._send_json(
+                        200,
+                        build_alexa_response(
+                            self._starting_speech(selected_project, loc, eff_be, task_id=task_id),
+                            end_session=True,
+                            card_title=card_title,
+                        ),
+                    )
+                    return
+
             if raw_tid.isdigit():
                 tid = int(raw_tid)
                 target_task = TASK_STORE.get_task(tid)
@@ -1359,9 +1414,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(200, build_alexa_response(speech, end_session=True, card_title=card_title))
                 return
 
-            spoken_agent = str((slots.get("agent", {}) or {}).get("value", "") or "").strip()
-            slot_backend = resolve_agent_alias(spoken_agent, loc) if spoken_agent else ""
-            spoken_proj_raw = str((slots.get("project", {}) or {}).get("value", "") or "").strip()
             if not spoken_proj_raw and selected_project:
                 spoken_proj_raw = selected_project
             if spoken_proj_raw:

@@ -46,9 +46,7 @@
           "samples": [
             "statut",
             "statut de la tâche {task_id}",
-            "statut du projet {project}",
-            "statut {project}",
-            "statut {project} {agent}"
+            "statut du projet {project}"
           ]
         },
         {
@@ -70,9 +68,7 @@
           "samples": [
             "annuler la tâche {task_id}",
             "arrêter la tâche {task_id}",
-            "annuler le projet {project}",
-            "annuler {project}",
-            "annuler {project} {agent}"
+            "annuler le projet {project}"
           ]
         },
         {

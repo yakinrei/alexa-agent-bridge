@@ -72,16 +72,12 @@
     "estado",
     "status",
     "estado de la tarea {task_id}",
-    "estado del proyecto {project}",
-    "estado de {project}",
-    "estado {project} {agent}"
+    "estado del proyecto {project}"
   ],
   "cancel_samples": [
     "cancelar tarea {task_id}",
     "detener tarea {task_id}",
-    "cancelar proyecto {project}",
-    "cancelar {project}",
-    "cancelar {project} {agent}"
+    "cancelar proyecto {project}"
   ],
   "status_labels": {
     "queued": "en cola",
