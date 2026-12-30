@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import queue
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -20,7 +22,9 @@ if str(BRIDGE_DIR) not in sys.path:
     sys.path.insert(0, str(BRIDGE_DIR))
 
 import alexa_security
+import sandbox
 import server
+from task_store import EventBus, TaskStore
 from backends import get_backend
 from backends.base import TaskResult
 from i18n import SUPPORTED_ALEXA_LOCALES, extract_agent_override, load_locale, match_create_prefix, parse_command, t
@@ -186,6 +190,136 @@ class TestBackends(unittest.TestCase):
             )
         self.assertTrue(res.ok)
         self.assertEqual(res.summary, "Done")
+
+
+class TestTaskStoreAndSandbox(unittest.TestCase):
+    def test_sqlite_task_lifecycle_recovery_and_sse_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "tasks.db"
+            bus = EventBus()
+            sub = bus.subscribe()
+            store = TaskStore(db_path, bus)
+
+            t1 = store.create_task(backend="dsh", project="Arena", task_text="run audit", origin="api")
+            self.assertEqual(t1["id"], 1)
+            self.assertEqual(t1["status"], "queued")
+
+            store.mark_running(t1["id"], backend="dsh")
+            store.set_pid(t1["id"], 12345)
+            store.heartbeat(t1["id"])
+            latest = store.get_latest_for_project("arena")
+            self.assertIsNotNone(latest)
+            self.assertEqual(latest["id"], 1)
+            self.assertEqual(latest["pid"], 12345)
+
+            # Simulate restart: leftover running task marked interrupted
+            t2 = store.create_task(backend="claude", project="Sites", task_text="build")
+            store.mark_running(t2["id"])
+            store2 = TaskStore(db_path, bus)
+            count = store2.mark_interrupted_on_boot()
+            self.assertEqual(count, 2)
+            self.assertEqual(store2.get_task(t2["id"])["errorClass"], "interrupted")
+
+            # Queued task cancelled immediately
+            t3 = store2.create_task(backend="codex", project="Docs", task_text="lint")
+            cancelled = store2.request_cancel(t3["id"])
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertEqual(store2.stats()["cancelled"], 1)
+
+            # Verify SSE frames were published
+            seen_events = []
+            while True:
+                try:
+                    frame = sub.get_nowait()
+                    if frame.startswith("event: "):
+                        seen_events.append(frame.splitlines()[0].split(": ", 1)[1])
+                except queue.Empty:
+                    break
+            self.assertIn("task.created", seen_events)
+            self.assertIn("task.cancelled", seen_events)
+            bus.unsubscribe(sub)
+
+    def test_sandbox_cwd_confinement_and_env_scrubbing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "projects"
+            proj = base / "arena"
+            outside = Path(tmp) / "outside"
+            proj.mkdir(parents=True)
+            outside.mkdir(parents=True)
+
+            self.assertEqual(sandbox.validate_project_cwd(str(proj), str(base)), str(proj.resolve()))
+            with self.assertRaises(sandbox.SandboxViolationError):
+                sandbox.validate_project_cwd(str(outside), str(base))
+            with self.assertRaises(sandbox.SandboxViolationError):
+                sandbox.validate_project_cwd(str(Path.home() / ".ssh"))
+
+        with patch.dict(
+            "os.environ",
+            {
+                "VOICEMONKEY_TOKEN": "super-secret",
+                "NOTIFY_SECRET": "top-secret",
+                "ANTIGRAVITY_CSRF_TOKEN": "csrf-secret",
+                "OPENAI_API_KEY": "provider-key-kept",
+            },
+            clear=False,
+        ):
+            clean = sandbox.build_sanitized_env({"ALEXA_BRIDGE_ORIGIN": "1"})
+            self.assertNotIn("VOICEMONKEY_TOKEN", clean)
+            self.assertNotIn("NOTIFY_SECRET", clean)
+            self.assertNotIn("ANTIGRAVITY_CSRF_TOKEN", clean)
+            self.assertEqual(clean.get("OPENAI_API_KEY"), "provider-key-kept")
+            self.assertEqual(clean.get("ALEXA_BRIDGE_ORIGIN"), "1")
+
+    def test_popen_real_cancellation(self) -> None:
+        from backends.base import TaskCancelledError, run_cli_command
+
+        cancel_flag = {"stop": False}
+        started_pids = []
+
+        def on_start(pid: int) -> None:
+            started_pids.append(pid)
+            threading.Timer(0.3, lambda: cancel_flag.__setitem__("stop", True)).start()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TaskCancelledError):
+                run_cli_command(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    cwd=tmp,
+                    timeout=10.0,
+                    on_start=on_start,
+                    should_cancel=lambda: cancel_flag["stop"],
+                )
+        self.assertTrue(len(started_pids) == 1 and started_pids[0] > 0)
+
+    def test_rest_tasks_and_ui_blocked_through_proxy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(server, "TASK_STORE", tmp_store), patch.object(server, "NOTIFY_SECRET", ""):
+                    # Genuine loopback GET /tasks & GET /ui work
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/tasks", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/ui", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn(b"Alexa Agent Bridge", resp.read())
+
+                    # Proxied requests via Tailscale Funnel MUST return 403
+                    for path_ep in ("/tasks", "/ui", "/events"):
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{port}{path_ep}",
+                            headers={"Tailscale-Funnel-Request": "?1"},
+                            method="GET",
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as ctx:
+                            urllib.request.urlopen(req, timeout=5)
+                        self.assertEqual(ctx.exception.code, 403, f"Should block proxied {path_ep}")
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
 
 class TestOneShotAutoHeal(unittest.TestCase):

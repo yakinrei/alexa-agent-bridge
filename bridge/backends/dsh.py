@@ -9,8 +9,9 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from backends.base import AgentBackend, TaskResult, discover_folders, parse_extra_args, run_cli_command
+from backends.base import AgentBackend, TaskCancelledError, TaskResult, discover_folders, parse_extra_args, run_cli_command
 from i18n import normalize_key
+from sandbox import SandboxViolationError, classify_error
 from speech import summarize_for_speech
 
 log = logging.getLogger("alexa_bridge.dsh")
@@ -63,6 +64,9 @@ class DeepSeekHarnessBackend(AgentBackend):
         tag_id: str,
         locale_data: dict[str, Any],
         is_notified: Callable[[str], bool],
+        on_start: Callable[[int], None] | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+        on_heartbeat: Callable[[], None] | None = None,
     ) -> TaskResult:
         exe = shutil.which(self.binary) or self.binary
         cmd = [exe, "--profile", "headless", *self.extra_args, prompt]
@@ -74,16 +78,25 @@ class DeepSeekHarnessBackend(AgentBackend):
                 cwd=cwd,
                 timeout=self.timeout,
                 extra_env={"ALEXA_BRIDGE_ORIGIN": "1"},
+                allowed_base_dir=self.base_dir,
+                on_start=on_start,
+                should_cancel=should_cancel,
+                on_heartbeat=on_heartbeat,
             )
+        except TaskCancelledError:
+            return TaskResult(ok=False, cancelled=True, error="Cancelled by user.", error_class="cancelled")
+        except SandboxViolationError as exc:
+            return TaskResult(ok=False, error=str(exc), error_class="sandbox")
         except subprocess.TimeoutExpired:
-            return TaskResult(ok=False, error=f"dsh timed out after {int(self.timeout)}s")
+            return TaskResult(ok=False, error=f"dsh timed out after {int(self.timeout)}s", error_class="timeout")
         except Exception as exc:
-            return TaskResult(ok=False, error=str(exc))
+            return TaskResult(ok=False, error=str(exc), error_class=classify_error(str(exc)))
 
         if rc != 0:
             detail = (stderr or stdout).strip()[:300]
             log.error("[dsh] Exit %s: %s", rc, detail)
-            return TaskResult(ok=False, error=f"dsh exited with code {rc}")
+            err = f"dsh exited with code {rc}: {detail[:160]}" if detail else f"dsh exited with code {rc}"
+            return TaskResult(ok=False, error=err, error_class=classify_error(err))
 
         summary = summarize_for_speech(stdout, max_chars=280)
         return TaskResult(ok=True, summary=summary, raw_output=stdout)

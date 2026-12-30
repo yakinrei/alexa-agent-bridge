@@ -38,6 +38,10 @@ Veja os detalhes em [CHANGELOG.md](CHANGELOG.md):
   - O `config.json` compartilhado controla pausa (`enabled`), horário silencioso (`quietHours`) e apelidos (`projectAliases`) para todos os agentes.
   - Execuções iniciadas pela Alexa marcam `ALEXA_BRIDGE_ORIGIN=1` (ou `[Origin: Alexa | ...]`) para nunca tocar anúncio duplicado.
   - O pacote `alexa-remote2` e o cookie da Amazon ficam **fora do repositório** em `%USERPROFILE%\.alexa-agent-bridge\local-tts` — mantendo o plugin com **zero dependências**.
+- **Core de orquestração em tempo real (v1.3 — desacoplado da Alexa):**
+  - **Fila persistente em SQLite** (`bridge/task_store.py`, modo WAL) com IDs sequenciais (`#1, #2...`), estados (`queued` / `running` / `done` / `failed` / `cancelled`), heartbeat para tarefas de até **24h (`86400s`)**, recuperação após reinício e classificação estruturada de erros.
+  - **UI de monitoração em tempo real** em `http://127.0.0.1:8787/ui` via **Server-Sent Events (`GET /events`)** + API REST local (`GET/POST /tasks`, `GET /tasks/<id>`, `POST /tasks/<id>/cancel`) — tudo bloqueado externamente via proxy sem `NOTIFY_SECRET`.
+  - **Cancelamento real da árvore de processos** via `subprocess.Popen` (`taskkill /T /F` no Windows / process group no POSIX) e **sandbox pragmático de CLI** (`bridge/sandbox.py`: confinamento de `cwd` em `PROJECTS_BASE_DIR` + remoção de segredos do bridge do ambiente filho; não substitui VM/container do SO).
 - **Auto-cura em 2 camadas (invisível, sem janelas piscando):**
   - `server.py` (`AUTO_HEAL_ON_ERROR=true`): recarrega `.env`/projetos **1x** e repete o comando **1x** em erro.
   - Auto-cura do TTS local (`alexa-lib.js`, `server.py`, `watchdog.ps1`): reinicia o daemon `8788` oculto se cair, chama `POST /reload` **1x** e repete em erro `500`/`503`, renova o cookie sozinho a cada 4 dias e, se a Amazon revogar a sessão, **apenas abre a página de login no navegador uma única vez** (cooldown de 30 min) para você mesmo entrar.

@@ -13,11 +13,13 @@ import hmac
 import json
 import logging
 import os
+import queue
 import re
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +33,8 @@ if str(BASE_DIR) not in sys.path:
 from alexa_security import AlexaVerificationError, HAS_CRYPTOGRAPHY, verify_alexa_request
 from backends import BACKEND_CLASSES, get_backend
 from backends.base import AgentBackend, create_project_folder
+from sandbox import classify_error
+from task_store import EventBus, TaskStore
 from i18n import (
     SUPPORTED_ALEXA_LOCALES,
     extract_agent_override,
@@ -96,6 +100,11 @@ SHARED_CONFIG_PATH = PLUGIN_ROOT / "config.json"
 
 _notified_conversations: set[str] = set()
 _notified_lock = threading.Lock()
+
+TASKS_DB_PATH = Path(os.environ.get("TASKS_DB_PATH", "").strip() or (BASE_DIR / "tasks.db"))
+UI_INDEX_PATH = BASE_DIR / "ui" / "index.html"
+EVENT_BUS = EventBus()
+TASK_STORE = TaskStore(TASKS_DB_PATH, EVENT_BUS)
 
 
 def _is_notified(conv_id: str) -> bool:
@@ -528,16 +537,28 @@ def _run_with_one_shot_heal(
     is_create: bool = False,
     created_path: Path | None = None,
     backend_override: str = "",
-) -> tuple[bool, str, bool, str]:
-    """Run a task; on error, reload env/projects once and retry the same command exactly once."""
+    task_id: int | None = None,
+) -> tuple[bool, str, bool, str, bool, str, str]:
+    """Run a task; on transient error, reload env/projects once and retry once.
+
+    Returns (ok, summary, already_notified, backend_name, cancelled, error_class, error_message).
+    """
     max_attempts = 2 if AUTO_HEAL_ON_ERROR else 1
     last_result = None
     last_backend_name = backend_override or DEFAULT_BACKEND
 
+    on_start = (lambda pid: TASK_STORE.set_pid(task_id, pid)) if task_id is not None else None
+    should_cancel = (lambda: TASK_STORE.is_cancel_requested(task_id)) if task_id is not None else None
+    on_heartbeat = (lambda: TASK_STORE.heartbeat(task_id)) if task_id is not None else None
+
     for attempt in range(1, max_attempts + 1):
+        if should_cancel and should_cancel():
+            return False, "", False, last_backend_name, True, "cancelled", "Cancelled before start."
         overrides = load_bridge_projects()
         backend = _select_backend_for_project(project_name, overrides, backend_override=backend_override)
         last_backend_name = backend.name
+        if task_id is not None:
+            TASK_STORE.mark_running(task_id, backend=backend.name)
         if backend.name == "antigravity":
             _refresh_antigravity_endpoint()
         if is_create:
@@ -564,27 +585,38 @@ def _run_with_one_shot_heal(
             tag_id=tag_id,
             locale_data=locale_data,
             is_notified=_is_notified,
+            on_start=on_start,
+            should_cancel=should_cancel,
+            on_heartbeat=on_heartbeat,
         )
+        if getattr(last_result, "cancelled", False):
+            return False, "", False, backend.name, True, "cancelled", last_result.error or "Cancelled by user."
         if last_result.ok or last_result.already_notified:
             if attempt > 1:
                 log.info("[AUTO-HEAL] Retry succeeded for '%s' (backend=%s).", project_name, backend.name)
-            return last_result.ok, last_result.summary, last_result.already_notified, backend.name
+            return last_result.ok, last_result.summary, last_result.already_notified, backend.name, False, "", ""
 
+        err_class = getattr(last_result, "error_class", "") or classify_error(last_result.error)
         log.error(
-            "[%s] %s failed (attempt %d/%d) for '%s': %s",
+            "[%s] %s failed (attempt %d/%d, class=%s) for '%s': %s",
             backend.name,
             "Create project" if is_create else "Task",
             attempt,
             max_attempts,
+            err_class,
             project_name,
             last_result.error,
         )
+        # Do not retry sandbox violations or explicit cancellations.
+        if err_class in ("sandbox", "cancelled"):
+            return False, last_result.summary, last_result.already_notified, backend.name, False, err_class, last_result.error
         if attempt < max_attempts:
             log.info("[AUTO-HEAL] Reloading bridge/.env and project map, then retrying once...")
             _refresh_env_once()
 
     assert last_result is not None
-    return False, last_result.summary, last_result.already_notified, last_backend_name
+    final_class = getattr(last_result, "error_class", "") or classify_error(last_result.error)
+    return False, last_result.summary, last_result.already_notified, last_backend_name, False, final_class, last_result.error
 
 
 def dispatch_task(
@@ -592,16 +624,37 @@ def dispatch_task(
     task: str,
     locale_data: dict[str, Any],
     backend_override: str = "",
+    task_id: int | None = None,
+    origin: str = "alexa",
 ) -> None:
-    tag_id = f"alexa-{int(time.time() * 1000)}"
-    ok, summary, already_notified, used_backend = _run_with_one_shot_heal(
+    tag_id = f"alexa-{task_id}" if task_id is not None else f"alexa-{int(time.time() * 1000)}"
+    if task_id is None:
+        created = TASK_STORE.create_task(
+            backend=backend_override or DEFAULT_BACKEND,
+            project=project_name,
+            task_text=task,
+            origin=origin,
+            tag_id=tag_id,
+        )
+        task_id = int(created["id"])
+
+    ok, summary, already_notified, used_backend, cancelled, err_class, err_msg = _run_with_one_shot_heal(
         project_name=project_name,
         task=task,
         locale_data=locale_data,
         tag_id=tag_id,
         is_create=False,
         backend_override=backend_override,
+        task_id=task_id,
     )
+    if cancelled:
+        TASK_STORE.finish_task(task_id, "cancelled", error_class="cancelled", error_message=err_msg)
+        return
+    if ok or already_notified:
+        TASK_STORE.finish_task(task_id, "done", summary=summary)
+    else:
+        TASK_STORE.finish_task(task_id, "failed", error_class=err_class, error_message=err_msg)
+
     _announce_result(
         ok,
         project_name,
@@ -617,17 +670,30 @@ def dispatch_create_project(
     task: str,
     locale_data: dict[str, Any],
     backend_override: str = "",
+    task_id: int | None = None,
+    origin: str = "alexa",
 ) -> None:
+    tag_id = f"alexa-{task_id}" if task_id is not None else f"alexa-{int(time.time() * 1000)}"
+    if task_id is None:
+        created = TASK_STORE.create_task(
+            backend=backend_override or DEFAULT_BACKEND,
+            project=project_name,
+            task_text=task or "(create project)",
+            origin=origin,
+            tag_id=tag_id,
+        )
+        task_id = int(created["id"])
+
     created_path: Path | None = None
     try:
         created_path = create_project_folder(PROJECTS_BASE_DIR, project_name)
     except Exception as exc:
         log.error("Failed to create folder for '%s': %s", project_name, exc)
+        TASK_STORE.finish_task(task_id, "failed", error_class="config", error_message=str(exc))
         speak_via_voicemonkey(t(locale_data, "folder_error", name=display_project_name(project_name)))
         return
 
-    tag_id = f"alexa-{int(time.time() * 1000)}"
-    ok, summary, already_notified, used_backend = _run_with_one_shot_heal(
+    ok, summary, already_notified, used_backend, cancelled, err_class, err_msg = _run_with_one_shot_heal(
         project_name=project_name,
         task=task,
         locale_data=locale_data,
@@ -635,7 +701,16 @@ def dispatch_create_project(
         is_create=True,
         created_path=created_path,
         backend_override=backend_override,
+        task_id=task_id,
     )
+    if cancelled:
+        TASK_STORE.finish_task(task_id, "cancelled", error_class="cancelled", error_message=err_msg)
+        return
+    if ok or already_notified:
+        TASK_STORE.finish_task(task_id, "done", summary=summary)
+    else:
+        TASK_STORE.finish_task(task_id, "failed", error_class=err_class, error_message=err_msg)
+
     _announce_result(
         ok,
         project_name,
@@ -647,7 +722,7 @@ def dispatch_create_project(
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.2"
+    server_version = "AlexaAgentBridge/1.3"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
@@ -705,7 +780,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
         return hmac.compare_digest(str(app_id), ALEXA_SKILL_ID)
 
     def do_GET(self) -> None:
-        if self.path == "/health":
+        parsed_url = urllib.parse.urlparse(self.path)
+        route = parsed_url.path
+        qs = urllib.parse.parse_qs(parsed_url.query)
+
+        if route == "/health":
             active = get_backend(DEFAULT_BACKEND)
             projects = _list_all_projects(active)
             shared = load_shared_notifier_config()
@@ -713,7 +792,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.2.0",
+                    "version": "1.3.0",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -724,31 +803,153 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "verify_alexa_signature": VERIFY_ALEXA_SIGNATURE,
                     "cryptography_available": HAS_CRYPTOGRAPHY,
                     "skill_id_configured": bool(ALEXA_SKILL_ID),
+                    "sandbox_enabled": True,
+                    "tasks_stats": TASK_STORE.stats(),
+                    "sse_subscribers": EVENT_BUS.subscriber_count(),
                     "notifier_enabled": shared.get("enabled", True),
                     "projects_mapped": sorted(projects.keys()),
                     "projects_base_dir_configured": bool(PROJECTS_BASE_DIR),
                 },
             )
             return
+
+        if route in ("/ui", "/ui/"):
+            if not self._authorized_notify():
+                self._send_json(403, {"error": "Forbidden"})
+                return
+            if not UI_INDEX_PATH.is_file():
+                self._send_json(404, {"error": "UI not found"})
+                return
+            html = UI_INDEX_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(html)
+            return
+
+        if route == "/events":
+            self._handle_sse_events()
+            return
+
+        if route == "/tasks":
+            if not self._authorized_notify():
+                self._send_json(403, {"error": "Forbidden"})
+                return
+            status = (qs.get("status") or [""])[0].strip().lower()
+            project = (qs.get("project") or [""])[0].strip()
+            limit_raw = (qs.get("limit") or ["100"])[0]
+            try:
+                limit = int(limit_raw)
+            except ValueError:
+                limit = 100
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "tasks": TASK_STORE.list_tasks(status=status, project=project, limit=limit),
+                    "stats": TASK_STORE.stats(),
+                },
+            )
+            return
+
+        m_task = re.match(r"^/tasks/(\d+)$", route)
+        if m_task:
+            if not self._authorized_notify():
+                self._send_json(403, {"error": "Forbidden"})
+                return
+            task_obj = TASK_STORE.get_task(int(m_task.group(1)))
+            if not task_obj:
+                self._send_json(404, {"error": "Task not found"})
+                return
+            self._send_json(200, {"ok": True, "task": task_obj})
+            return
+
         self._send_json(404, {"error": "Not found"})
 
+    def _handle_sse_events(self) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        sub = EVENT_BUS.subscribe()
+        try:
+            init_payload = json.dumps({"stats": TASK_STORE.stats()}, ensure_ascii=False)
+            self.wfile.write(f"event: connected\ndata: {init_payload}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while True:
+                try:
+                    frame = sub.get(timeout=15.0)
+                    self.wfile.write(frame.encode("utf-8"))
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            EVENT_BUS.unsubscribe(sub)
+
     def do_POST(self) -> None:
+        parsed_url = urllib.parse.urlparse(self.path)
+        route = parsed_url.path
         try:
             raw_bytes, data = self._read_raw_and_json()
         except Exception as exc:
             self._send_json(400, {"error": f"Invalid JSON: {exc}"})
             return
 
-        if self.path == "/alexa":
+        if route == "/alexa":
             self._handle_alexa(raw_bytes, data)
             return
-        if self.path == "/notify":
+        if route == "/notify":
             self._handle_notify(data)
             return
-        if self.path == "/test-voice":
+        if route == "/test-voice":
             self._handle_test_voice(data)
             return
+        if route == "/tasks":
+            self._handle_create_task_api(data)
+            return
+        m_cancel = re.match(r"^/tasks/(\d+)/cancel$", route)
+        if m_cancel:
+            self._handle_cancel_task_api(int(m_cancel.group(1)))
+            return
         self._send_json(404, {"error": "Not found"})
+
+    def _handle_create_task_api(self, data: dict[str, Any]) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        project_name = str(data.get("project", "")).strip()
+        task_text = str(data.get("task", "")).strip()
+        backend_override = str(data.get("backend", "")).strip().lower()
+        if not project_name or not task_text:
+            self._send_json(400, {"error": "Both 'project' and 'task' are required."})
+            return
+        if backend_override and backend_override not in BACKEND_CLASSES:
+            self._send_json(400, {"error": f"Unsupported backend: {backend_override}"})
+            return
+        _, loc = load_locale(data.get("locale"), BRIDGE_LOCALE)
+        task_id = self._start_task(project_name, task_text, loc, backend_override=backend_override, origin="api")
+        self._send_json(202, {"ok": True, "taskId": task_id, "task": TASK_STORE.get_task(task_id)})
+
+    def _handle_cancel_task_api(self, task_id: int) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        task_obj = TASK_STORE.request_cancel(task_id)
+        if not task_obj:
+            self._send_json(404, {"error": "Task not found"})
+            return
+        self._send_json(200, {"ok": True, "task": task_obj})
 
     def _start_task(
         self,
@@ -756,12 +957,21 @@ class BridgeHandler(BaseHTTPRequestHandler):
         task_text: str,
         locale_data: dict[str, Any],
         backend_override: str = "",
-    ) -> None:
+        origin: str = "alexa",
+    ) -> int:
+        created = TASK_STORE.create_task(
+            backend=backend_override or DEFAULT_BACKEND,
+            project=project_name,
+            task_text=task_text,
+            origin=origin,
+        )
+        task_id = int(created["id"])
         threading.Thread(
             target=dispatch_task,
-            args=(project_name, task_text, locale_data, backend_override),
+            args=(project_name, task_text, locale_data, backend_override, task_id, origin),
             daemon=True,
         ).start()
+        return task_id
 
     def _start_create(
         self,
@@ -769,12 +979,21 @@ class BridgeHandler(BaseHTTPRequestHandler):
         task_text: str,
         locale_data: dict[str, Any],
         backend_override: str = "",
-    ) -> None:
+        origin: str = "alexa",
+    ) -> int:
+        created = TASK_STORE.create_task(
+            backend=backend_override or DEFAULT_BACKEND,
+            project=project_name,
+            task_text=task_text or "(create project)",
+            origin=origin,
+        )
+        task_id = int(created["id"])
         threading.Thread(
             target=dispatch_create_project,
-            args=(project_name, task_text, locale_data, backend_override),
+            args=(project_name, task_text, locale_data, backend_override, task_id, origin),
             daemon=True,
         ).start()
+        return task_id
 
     def _starting_speech(self, project_name: str, loc: dict[str, Any], backend_override: str) -> str:
         spoken = display_project_name(project_name) if project_name else ""
@@ -1136,16 +1355,21 @@ def _match_project_alias(raw_name: str, projects_map: dict[str, str], cutoff: fl
 
 
 def main() -> None:
+    interrupted = TASK_STORE.mark_interrupted_on_boot()
+    if interrupted:
+        log.warning("Marked %d leftover task(s) as interrupted after restart.", interrupted)
     backend = get_backend(DEFAULT_BACKEND)
     projects = _list_all_projects(backend)
     server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
     log.info(
-        "Alexa Agent Bridge v1.2 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s)",
+        "Alexa Agent Bridge v1.3 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, ui=http://%s:%d/ui)",
         HOST,
         PORT,
         backend.name,
         BRIDGE_LOCALE,
         VERIFY_ALEXA_SIGNATURE,
+        HOST,
+        PORT,
     )
     if not VERIFY_ALEXA_SIGNATURE:
         log.warning("SECURITY WARNING: VERIFY_ALEXA_SIGNATURE=false — Alexa signature checks are DISABLED.")

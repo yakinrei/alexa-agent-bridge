@@ -2,6 +2,18 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.3 Real-Time Core (SQLite + SSE), Monitoring UI & Sandbox Guardrails
+
+### Orchestration Core (decoupled from Alexa)
+- **Persistent SQLite task ledger (`bridge/task_store.py`):** sequential numeric task IDs (`#1, #2, ...`), WAL mode, durable statuses (`queued`, `running`, `done`, `failed`, `cancelled`), 24h-ready heartbeat (`updated_at`), restart recovery (`mark_interrupted_on_boot()`), and structured error classification (`auth`, `timeout`, `network`, `config`, `sandbox`, `cancelled`, `interrupted`, `agent_exit`).
+- **Real-time EventBus & SSE (`GET /events`):** thread-safe pub/sub streaming `task.created`, `task.updated`, `task.done`, `task.failed`, and `task.cancelled` live to subscribers with `: keepalive` heartbeats.
+- **Alexa-independent REST API (loopback/`NOTIFY_SECRET` only):** `GET /tasks`, `GET /tasks/<id>`, `POST /tasks`, `POST /tasks/<id>/cancel` — all blocked from external Tailscale Funnel / Cloudflare proxies.
+- **Real-time monitoring UI (`GET /ui`, `bridge/ui/index.html`):** self-contained dark-mode dashboard (zero external CDNs/build step) with live SSE status badge, KPI counters, filters, search, live elapsed timers, cancel buttons, and a "New Task" form.
+
+### Execution & Sandbox Guardrails
+- **Real process-tree cancellation (`bridge/backends/base.py`):** upgraded `run_cli_command()` from `subprocess.run()` to `subprocess.Popen()` with cooperative `should_cancel`, stored OS PID, 15s heartbeat callbacks, and `taskkill /T /F` (Windows) / process-group kill (POSIX) supporting up to 24h (`86400s`) runs.
+- **Pragmatic CLI sandbox (`bridge/sandbox.py`):** working-directory confinement inside `PROJECTS_BASE_DIR` (blocking OS system dirs, filesystem roots, and sensitive home dirs like `~/.ssh`), plus bridge-secret env scrubbing (removes `VOICEMONKEY_TOKEN`, `NOTIFY_SECRET`, `ANTIGRAVITY_CSRF_TOKEN`, etc. while preserving agent provider keys). Clearly scoped as process/cwd guardrails rather than an OS VM/container.
+
 ## 2026-12-30 — v1.2 Security Hardening & macOS/Linux Launcher
 
 ### Security (P0)

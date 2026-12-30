@@ -10,6 +10,7 @@ state/
 *.log
 bridge/last_tunnel_url.txt
 bridge/manifest*.json
+bridge/tasks.db*
 
 # Python
 __pycache__/

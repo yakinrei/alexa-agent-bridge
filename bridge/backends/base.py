@@ -7,13 +7,17 @@ import logging
 import os
 import re
 import shlex
+import signal
 import subprocess
+import threading
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from i18n import normalize_key
+from sandbox import build_sanitized_env, classify_error, validate_project_cwd
 
 log = logging.getLogger("alexa_bridge.backends")
 
@@ -80,6 +84,8 @@ class TaskResult:
     summary: str = ""
     raw_output: str = ""
     error: str = ""
+    error_class: str = ""
+    cancelled: bool = False
     already_notified: bool = False
 
 
@@ -136,28 +142,133 @@ class AgentBackend(ABC):
         }
 
 
+class TaskCancelledError(RuntimeError):
+    """Raised when a running CLI task is cancelled cooperatively."""
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Terminate a child process and its descendants safely across Windows & POSIX."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=3)
+    except Exception:
+        pass
+
+
 def run_cli_command(
     cmd: list[str],
     cwd: str | None,
     timeout: float,
     stdin_text: str | None = None,
     extra_env: dict[str, str] | None = None,
+    allowed_base_dir: str = "",
+    on_start: Callable[[int], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    on_heartbeat: Callable[[], None] | None = None,
+    heartbeat_interval: float = 15.0,
 ) -> tuple[int, str, str]:
-    """Run a non-interactive CLI agent subprocess safely with UTF-8 decoding."""
-    env = os.environ.copy()
-    env.setdefault("PYTHONIOENCODING", "utf-8")
-    if extra_env:
-        env.update(extra_env)
-    proc = subprocess.run(
-        cmd,
-        cwd=cwd or None,
-        input=stdin_text,
-        text=True,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        env=env,
-        shell=False,
-    )
-    return proc.returncode, proc.stdout or "", proc.stderr or ""
+    """Run a non-interactive CLI agent via Popen with sandbox checks, heartbeat, and real cancel."""
+    safe_cwd = validate_project_cwd(cwd, allowed_base_dir=allowed_base_dir)
+    env = build_sanitized_env(extra_env)
+
+    popen_kwargs: dict[str, Any] = {
+        "cwd": safe_cwd,
+        "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": env,
+        "shell": False,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    if on_start:
+        try:
+            on_start(int(proc.pid))
+        except Exception:
+            pass
+
+    if stdin_text is not None and proc.stdin is not None:
+        def _feed() -> None:
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.close()
+            except Exception:
+                pass
+        threading.Thread(target=_feed, daemon=True).start()
+
+    out_buf: list[str] = []
+    err_buf: list[str] = []
+
+    def _drain(pipe: Any, target: list[str]) -> None:
+        if pipe is None:
+            return
+        try:
+            target.append(pipe.read())
+        except Exception:
+            pass
+        finally:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + float(timeout)
+    last_hb = time.monotonic()
+
+    while proc.poll() is None:
+        if should_cancel and should_cancel():
+            _terminate_process_tree(proc)
+            t_out.join(timeout=2)
+            t_err.join(timeout=2)
+            raise TaskCancelledError("Task cancelled by user.")
+        now_m = time.monotonic()
+        if now_m >= deadline:
+            _terminate_process_tree(proc)
+            t_out.join(timeout=2)
+            t_err.join(timeout=2)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if on_heartbeat and (now_m - last_hb) >= heartbeat_interval:
+            last_hb = now_m
+            try:
+                on_heartbeat()
+            except Exception:
+                pass
+        time.sleep(0.4)
+
+    t_out.join(timeout=5)
+    t_err.join(timeout=5)
+    return int(proc.returncode or 0), "".join(out_buf), "".join(err_buf)

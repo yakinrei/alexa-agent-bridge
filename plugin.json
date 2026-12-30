@@ -1,8 +1,8 @@
 {
   "name": "alexa-agent-bridge",
   "displayName": "Alexa Agent Bridge",
-  "version": "1.2.0",
-  "description": "Two-way voice bridge connecting Amazon Alexa (via Tailscale Funnel or Cloudflare Tunnel + unlimited local alexa-remote2 TTS) to Antigravity, DeepSeek Harness (dsh), Claude Code, and OpenAI Codex CLI, with cryptographic Alexa request verification, 13 Alexa locales, and automatic completion announcements.",
+  "version": "1.3.0",
+  "description": "Real-time multi-agent orchestration bridge with Alexa voice adapter (cryptographic verification + unlimited local alexa-remote2 TTS), Tailscale Funnel support, SQLite persistent task queue, SSE monitoring UI, cooperative cancellation, sandbox guardrails, and 13 Alexa locales.",
   "author": {
     "name": "yakinrei",
     "url": "https://github.com/yakinrei"

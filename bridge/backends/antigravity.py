@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from backends.base import AgentBackend, GENERIC_DIR_NAMES, TaskResult
 from i18n import normalize_key
+from sandbox import classify_error
 
 log = logging.getLogger("alexa_bridge.antigravity")
 
@@ -148,6 +149,9 @@ class AntigravityBackend(AgentBackend):
         tag_id: str,
         locale_data: dict[str, Any],
         is_notified: Callable[[str], bool],
+        on_start: Callable[[int], None] | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+        on_heartbeat: Callable[[], None] | None = None,
     ) -> TaskResult:
         short_title = task if len(task) <= 60 else task[:57].rstrip() + "..."
         payload: dict[str, Any] = {
@@ -166,17 +170,28 @@ class AntigravityBackend(AgentBackend):
             conv_id = str(result.get("conversation", {}).get("id", "")).strip()
             log.info("Created Antigravity conversation id=%s project='%s' projectId='%s'", conv_id, project_name, target)
         except Exception as exc:
-            return TaskResult(ok=False, error=str(exc))
+            msg = str(exc)
+            return TaskResult(ok=False, error=msg, error_class=classify_error(msg))
 
         if not conv_id:
             return TaskResult(ok=True, summary="")
 
         deadline = time.monotonic() + self.poll_timeout
+        last_hb = time.monotonic()
         while time.monotonic() < deadline:
+            if should_cancel and should_cancel():
+                log.info("Stopped polling Antigravity conversation %s (cancelled locally).", conv_id)
+                return TaskResult(ok=False, cancelled=True, error="Cancelled locally.", error_class="cancelled")
             time.sleep(self.poll_interval)
             if is_notified(tag_id) or is_notified(conv_id):
                 log.info("Conversation %s already notified via /notify.", conv_id)
                 return TaskResult(ok=True, already_notified=True)
+            if on_heartbeat and (time.monotonic() - last_hb) >= 15.0:
+                last_hb = time.monotonic()
+                try:
+                    on_heartbeat()
+                except Exception:
+                    pass
             try:
                 state_resp = self.call_service("GetConversation", {"conversationId": conv_id})
                 state = state_resp.get("state", {}) or {}
@@ -187,7 +202,7 @@ class AntigravityBackend(AgentBackend):
                 log.warning("Polling GetConversation(%s) failed: %s", conv_id, exc)
 
         log.warning("Timed out waiting for Antigravity conversation %s.", conv_id)
-        return TaskResult(ok=True, summary="")
+        return TaskResult(ok=False, error=f"Timed out after {int(self.poll_timeout)}s", error_class="timeout")
 
     def health_info(self) -> dict[str, Any]:
         info = super().health_info()
