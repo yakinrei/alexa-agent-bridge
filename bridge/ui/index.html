@@ -145,32 +145,33 @@
   <header>
     <div>
       <h1>Alexa Agent Bridge <span class="badge"><span id="sse-dot" class="dot"></span><span id="sse-label">Conectando…</span></span></h1>
-      <div class="sub">Core em tempo real (SQLite + SSE) · Somente acesso local</div>
+      <div id="ui-subtitle" class="sub">Core em tempo real (SQLite + SSE) · Somente acesso local</div>
     </div>
     <div style="display:flex;gap:8px;align-items:center;">
+      <select id="lang-select" aria-label="Language" style="padding:7px 10px;"></select>
       <button id="toggle-new" class="primary">+ Nova Tarefa</button>
     </div>
   </header>
 
   <main>
     <section class="kpis">
-      <div class="card"><div class="label">Em execução</div><div id="kpi-running" class="val">0</div></div>
-      <div class="card"><div class="label">Na fila</div><div id="kpi-queued" class="val">0</div></div>
-      <div class="card"><div class="label">Concluídas</div><div id="kpi-done" class="val">0</div></div>
-      <div class="card"><div class="label">Falhas</div><div id="kpi-failed" class="val">0</div></div>
-      <div class="card"><div class="label">Canceladas</div><div id="kpi-cancelled" class="val">0</div></div>
-      <div class="card"><div class="label">Total</div><div id="kpi-total" class="val">0</div></div>
+      <div class="card"><div id="lbl-running" class="label">Em execução</div><div id="kpi-running" class="val">0</div></div>
+      <div class="card"><div id="lbl-queued" class="label">Na fila</div><div id="kpi-queued" class="val">0</div></div>
+      <div class="card"><div id="lbl-done" class="label">Concluídas</div><div id="kpi-done" class="val">0</div></div>
+      <div class="card"><div id="lbl-failed" class="label">Falhas</div><div id="kpi-failed" class="val">0</div></div>
+      <div class="card"><div id="lbl-cancelled" class="label">Canceladas</div><div id="kpi-cancelled" class="val">0</div></div>
+      <div class="card"><div id="lbl-total" class="label">Total</div><div id="kpi-total" class="val">0</div></div>
     </section>
 
     <form id="new-task-form" class="new-task">
       <div class="field">
-        <label for="f-project">Projeto</label>
+        <label id="lbl-project" for="f-project">Projeto</label>
         <input id="f-project" placeholder="ex.: Arena" required />
       </div>
       <div class="field">
-        <label for="f-backend">Agente</label>
+        <label id="lbl-backend" for="f-backend">Agente</label>
         <select id="f-backend">
-          <option value="">Padrão</option>
+          <option id="opt-default" value="">Padrão</option>
           <option value="antigravity">Alfa (Antigravity)</option>
           <option value="dsh">Delta (dsh)</option>
           <option value="claude">Gama (Claude Code)</option>
@@ -178,10 +179,10 @@
         </select>
       </div>
       <div class="field">
-        <label for="f-task">Ordem</label>
+        <label id="lbl-task" for="f-task">Ordem</label>
         <input id="f-task" placeholder="Descreva a tarefa..." required />
       </div>
-      <button type="submit" class="primary">Executar</button>
+      <button id="btn-run" type="submit" class="primary">Executar</button>
     </form>
 
     <div class="toolbar">
@@ -201,13 +202,13 @@
         <thead>
           <tr>
             <th>#ID</th>
-            <th>Projeto</th>
-            <th>Agente</th>
-            <th>Origem</th>
-            <th>Status</th>
-            <th>Duração</th>
-            <th>Ordem / Resumo</th>
-            <th>Ação</th>
+            <th id="th-project">Projeto</th>
+            <th id="th-backend">Agente</th>
+            <th id="th-origin">Origem</th>
+            <th id="th-status">Status</th>
+            <th id="th-duration">Duração</th>
+            <th id="th-detail">Ordem / Resumo</th>
+            <th id="th-action">Ação</th>
           </tr>
         </thead>
         <tbody id="tbody"></tbody>
@@ -217,14 +218,234 @@
   </main>
 
   <script>
-    const state = { tasks: new Map(), stats: {}, filter: '', search: '' };
-    const statusLabels = {
-      queued: 'Na fila',
-      running: 'Rodando',
-      done: 'Concluída',
-      failed: 'Falhou',
-      cancelled: 'Cancelada'
+    const SUPPORTED_LOCALES = [
+      ['pt-BR', 'Português (BR)'],
+      ['en-US', 'English (US)'],
+      ['en-GB', 'English (GB)'],
+      ['es-ES', 'Español (ES)'],
+      ['es-MX', 'Español (MX)'],
+      ['es-US', 'Español (US)'],
+      ['fr-FR', 'Français (FR)'],
+      ['fr-CA', 'Français (CA)'],
+      ['de-DE', 'Deutsch (DE)'],
+      ['it-IT', 'Italiano (IT)'],
+      ['nl-NL', 'Nederlands (NL)'],
+      ['ja-JP', '日本語 (JP)'],
+      ['hi-IN', 'हिन्दी (IN)'],
+    ];
+
+    const I18N = {
+      pt: {
+        title: 'Alexa Agent Bridge — Monitor em Tempo Real',
+        subtitle: 'Core em tempo real (SQLite + SSE) · Somente acesso local',
+        connecting: 'Conectando…', live: 'Tempo real', reconnecting: 'Reconectando…',
+        newTask: '+ Nova Tarefa', run: 'Executar', defaultAgent: 'Padrão',
+        project: 'Projeto', agent: 'Agente', order: 'Ordem', origin: 'Origem',
+        status: 'Status', duration: 'Duração', detail: 'Ordem / Resumo', action: 'Ação',
+        projectPh: 'ex.: Arena', orderPh: 'Descreva a tarefa...',
+        searchPh: 'Filtrar projeto, agente ou ordem…',
+        empty: 'Nenhuma tarefa registrada ainda.',
+        cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Ordem', errorWord: 'erro',
+        all: 'Todas',
+        kpis: { running: 'Em execução', queued: 'Na fila', done: 'Concluídas', failed: 'Falhas', cancelled: 'Canceladas', total: 'Total' },
+        filters: { running: 'Rodando', queued: 'Na fila', done: 'Concluídas', failed: 'Falhas', cancelled: 'Canceladas' },
+        statuses: { queued: 'Na fila', running: 'Rodando', done: 'Concluída', failed: 'Falhou', cancelled: 'Cancelada' },
+      },
+      en: {
+        title: 'Alexa Agent Bridge — Real-Time Monitor',
+        subtitle: 'Real-time core (SQLite + SSE) · Local access only',
+        connecting: 'Connecting…', live: 'Live', reconnecting: 'Reconnecting…',
+        newTask: '+ New Task', run: 'Run', defaultAgent: 'Default',
+        project: 'Project', agent: 'Agent', order: 'Task', origin: 'Origin',
+        status: 'Status', duration: 'Duration', detail: 'Task / Summary', action: 'Action',
+        projectPh: 'e.g. Arena', orderPh: 'Describe the task...',
+        searchPh: 'Filter project, agent, or task…',
+        empty: 'No tasks recorded yet.',
+        cancel: 'Cancel', cancelling: 'Cancelling…', orderPrefix: 'Task', errorWord: 'error',
+        all: 'All',
+        kpis: { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', total: 'Total' },
+        filters: { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' },
+        statuses: { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' },
+      },
+      es: {
+        title: 'Alexa Agent Bridge — Monitor en Tiempo Real',
+        subtitle: 'Núcleo en tiempo real (SQLite + SSE) · Solo acceso local',
+        connecting: 'Conectando…', live: 'En vivo', reconnecting: 'Reconectando…',
+        newTask: '+ Nueva Tarea', run: 'Ejecutar', defaultAgent: 'Predeterminado',
+        project: 'Proyecto', agent: 'Agente', order: 'Orden', origin: 'Origen',
+        status: 'Estado', duration: 'Duración', detail: 'Orden / Resumen', action: 'Acción',
+        projectPh: 'ej.: Arena', orderPh: 'Describe la tarea...',
+        searchPh: 'Filtrar proyecto, agente u orden…',
+        empty: 'Aún no hay tareas registradas.',
+        cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Orden', errorWord: 'error',
+        all: 'Todas',
+        kpis: { running: 'En ejecución', queued: 'En cola', done: 'Completadas', failed: 'Fallidas', cancelled: 'Canceladas', total: 'Total' },
+        filters: { running: 'Ejecutando', queued: 'En cola', done: 'Completadas', failed: 'Fallidas', cancelled: 'Canceladas' },
+        statuses: { queued: 'En cola', running: 'Ejecutando', done: 'Completada', failed: 'Falló', cancelled: 'Cancelada' },
+      },
+      fr: {
+        title: 'Alexa Agent Bridge — Moniteur Temps Réel',
+        subtitle: 'Noyau temps réel (SQLite + SSE) · Accès local uniquement',
+        connecting: 'Connexion…', live: 'En direct', reconnecting: 'Reconnexion…',
+        newTask: '+ Nouvelle Tâche', run: 'Exécuter', defaultAgent: 'Par défaut',
+        project: 'Projet', agent: 'Agent', order: 'Tâche', origin: 'Origine',
+        status: 'Statut', duration: 'Durée', detail: 'Tâche / Résumé', action: 'Action',
+        projectPh: 'ex. : Arena', orderPh: 'Décrivez la tâche...',
+        searchPh: 'Filtrer projet, agent ou tâche…',
+        empty: 'Aucune tâche enregistrée.',
+        cancel: 'Annuler', cancelling: 'Annulation…', orderPrefix: 'Tâche', errorWord: 'erreur',
+        all: 'Toutes',
+        kpis: { running: 'En cours', queued: 'En file', done: 'Terminées', failed: 'Échouées', cancelled: 'Annulées', total: 'Total' },
+        filters: { running: 'En cours', queued: 'En file', done: 'Terminées', failed: 'Échouées', cancelled: 'Annulées' },
+        statuses: { queued: 'En file', running: 'En cours', done: 'Terminée', failed: 'Échouée', cancelled: 'Annulée' },
+      },
+      de: {
+        title: 'Alexa Agent Bridge — Echtzeit-Monitor',
+        subtitle: 'Echtzeit-Kern (SQLite + SSE) · Nur lokaler Zugriff',
+        connecting: 'Verbinde…', live: 'Live', reconnecting: 'Neuverbinden…',
+        newTask: '+ Neue Aufgabe', run: 'Starten', defaultAgent: 'Standard',
+        project: 'Projekt', agent: 'Agent', order: 'Aufgabe', origin: 'Quelle',
+        status: 'Status', duration: 'Dauer', detail: 'Aufgabe / Zusammenfassung', action: 'Aktion',
+        projectPh: 'z. B. Arena', orderPh: 'Aufgabe beschreiben...',
+        searchPh: 'Projekt, Agent oder Aufgabe filtern…',
+        empty: 'Noch keine Aufgaben vorhanden.',
+        cancel: 'Abbrechen', cancelling: 'Abbruch…', orderPrefix: 'Aufgabe', errorWord: 'Fehler',
+        all: 'Alle',
+        kpis: { running: 'Läuft', queued: 'Warteschlange', done: 'Fertig', failed: 'Fehler', cancelled: 'Abgebrochen', total: 'Gesamt' },
+        filters: { running: 'Läuft', queued: 'Wartend', done: 'Fertig', failed: 'Fehler', cancelled: 'Abgebrochen' },
+        statuses: { queued: 'Wartend', running: 'Läuft', done: 'Fertig', failed: 'Fehler', cancelled: 'Abgebrochen' },
+      },
+      it: {
+        title: 'Alexa Agent Bridge — Monitor in Tempo Reale',
+        subtitle: 'Core in tempo reale (SQLite + SSE) · Solo accesso locale',
+        connecting: 'Connessione…', live: 'Dal vivo', reconnecting: 'Riconnessione…',
+        newTask: '+ Nuova Attività', run: 'Esegui', defaultAgent: 'Predefinito',
+        project: 'Progetto', agent: 'Agente', order: 'Attività', origin: 'Origine',
+        status: 'Stato', duration: 'Durata', detail: 'Attività / Riepilogo', action: 'Azione',
+        projectPh: 'es.: Arena', orderPh: 'Descrivi l’attività...',
+        searchPh: 'Filtra progetto, agente o attività…',
+        empty: 'Nessuna attività registrata.',
+        cancel: 'Annulla', cancelling: 'Annullamento…', orderPrefix: 'Attività', errorWord: 'errore',
+        all: 'Tutte',
+        kpis: { running: 'In corso', queued: 'In coda', done: 'Completate', failed: 'Fallite', cancelled: 'Annullate', total: 'Totale' },
+        filters: { running: 'In corso', queued: 'In coda', done: 'Completate', failed: 'Fallite', cancelled: 'Annullate' },
+        statuses: { queued: 'In coda', running: 'In corso', done: 'Completata', failed: 'Fallita', cancelled: 'Annullata' },
+      },
+      nl: {
+        title: 'Alexa Agent Bridge — Realtime Monitor',
+        subtitle: 'Realtime kern (SQLite + SSE) · Alleen lokaal',
+        connecting: 'Verbinden…', live: 'Live', reconnecting: 'Opnieuw verbinden…',
+        newTask: '+ Nieuwe Taak', run: 'Uitvoeren', defaultAgent: 'Standaard',
+        project: 'Project', agent: 'Agent', order: 'Taak', origin: 'Bron',
+        status: 'Status', duration: 'Duur', detail: 'Taak / Samenvatting', action: 'Actie',
+        projectPh: 'bijv. Arena', orderPh: 'Beschrijf de taak...',
+        searchPh: 'Filter project, agent of taak…',
+        empty: 'Nog geen taken vastgelegd.',
+        cancel: 'Annuleren', cancelling: 'Annuleren…', orderPrefix: 'Taak', errorWord: 'fout',
+        all: 'Alle',
+        kpis: { running: 'Actief', queued: 'Wachtrij', done: 'Klaar', failed: 'Mislukt', cancelled: 'Geannuleerd', total: 'Totaal' },
+        filters: { running: 'Actief', queued: 'Wachtrij', done: 'Klaar', failed: 'Mislukt', cancelled: 'Geannuleerd' },
+        statuses: { queued: 'Wachtrij', running: 'Actief', done: 'Klaar', failed: 'Mislukt', cancelled: 'Geannuleerd' },
+      },
+      ja: {
+        title: 'Alexa Agent Bridge — リアルタイムモニター',
+        subtitle: 'リアルタイムコア (SQLite + SSE) · ローカル専用',
+        connecting: '接続中…', live: '接続済み', reconnecting: '再接続中…',
+        newTask: '+ 新規タスク', run: '実行', defaultAgent: 'デフォルト',
+        project: 'プロジェクト', agent: 'エージェント', order: '指示', origin: '送信元',
+        status: '状態', duration: '経過時間', detail: '指示 / 要約', action: '操作',
+        projectPh: '例: Arena', orderPh: 'タスク内容を入力...',
+        searchPh: 'プロジェクト・エージェント・指示で絞り込み…',
+        empty: 'まだタスクはありません。',
+        cancel: 'キャンセル', cancelling: 'キャンセル中…', orderPrefix: '指示', errorWord: 'エラー',
+        all: 'すべて',
+        kpis: { running: '実行中', queued: '待機中', done: '完了', failed: '失敗', cancelled: 'キャンセル', total: '合計' },
+        filters: { running: '実行中', queued: '待機中', done: '完了', failed: '失敗', cancelled: 'キャンセル' },
+        statuses: { queued: '待機中', running: '実行中', done: '完了', failed: '失敗', cancelled: 'キャンセル' },
+      },
+      hi: {
+        title: 'Alexa Agent Bridge — रियल-टाइम मॉनिटर',
+        subtitle: 'रियल-टाइम कोर (SQLite + SSE) · केवल लोकल एक्सेस',
+        connecting: 'कनेक्ट हो रहा है…', live: 'लाइव', reconnecting: 'पुनः कनेक्ट हो रहा है…',
+        newTask: '+ नया कार्य', run: 'चलाएँ', defaultAgent: 'डिफ़ॉल्ट',
+        project: 'प्रोजेक्ट', agent: 'एजेंट', order: 'निर्देश', origin: 'स्रोत',
+        status: 'स्थिति', duration: 'अवधि', detail: 'निर्देश / सारांश', action: 'कार्रवाई',
+        projectPh: 'उदा. Arena', orderPh: 'कार्य का विवरण लिखें...',
+        searchPh: 'प्रोजेक्ट, एजेंट या निर्देश फ़िल्टर करें…',
+        empty: 'अभी कोई कार्य दर्ज नहीं है।',
+        cancel: 'रद्द करें', cancelling: 'रद्द हो रहा है…', orderPrefix: 'निर्देश', errorWord: 'त्रुटि',
+        all: 'सभी',
+        kpis: { running: 'चल रहा है', queued: 'कतार में', done: 'पूर्ण', failed: 'विफल', cancelled: 'रद्द', total: 'कुल' },
+        filters: { running: 'चल रहा है', queued: 'कतार में', done: 'पूर्ण', failed: 'विफल', cancelled: 'रद्द' },
+        statuses: { queued: 'कतार में', running: 'चल रहा है', done: 'पूर्ण', failed: 'विफल', cancelled: 'रद्द' },
+      },
     };
+
+    const state = {
+      tasks: new Map(),
+      stats: {},
+      filter: '',
+      search: '',
+      locale: 'pt-BR',
+      sseState: 'connecting',
+    };
+
+    function getDict() {
+      const base = (state.locale || 'pt-BR').split('-')[0].toLowerCase();
+      return I18N[base] || I18N.en;
+    }
+
+    function applyLocale(locale) {
+      const valid = SUPPORTED_LOCALES.some(([code]) => code === locale) ? locale : 'en-US';
+      state.locale = valid;
+      try { localStorage.setItem('aab_ui_locale', valid); } catch {}
+      const d = getDict();
+      document.documentElement.lang = valid;
+      document.title = d.title;
+      document.getElementById('lang-select').value = valid;
+      document.getElementById('ui-subtitle').textContent = d.subtitle;
+      document.getElementById('toggle-new').textContent = d.newTask;
+      document.getElementById('btn-run').textContent = d.run;
+      document.getElementById('opt-default').textContent = d.defaultAgent;
+      document.getElementById('lbl-project').textContent = d.project;
+      document.getElementById('lbl-backend').textContent = d.agent;
+      document.getElementById('lbl-task').textContent = d.order;
+      document.getElementById('f-project').placeholder = d.projectPh;
+      document.getElementById('f-task').placeholder = d.orderPh;
+      document.getElementById('search').placeholder = d.searchPh;
+      document.getElementById('th-project').textContent = d.project;
+      document.getElementById('th-backend').textContent = d.agent;
+      document.getElementById('th-origin').textContent = d.origin;
+      document.getElementById('th-status').textContent = d.status;
+      document.getElementById('th-duration').textContent = d.duration;
+      document.getElementById('th-detail').textContent = d.detail;
+      document.getElementById('th-action').textContent = d.action;
+      document.getElementById('empty').textContent = d.empty;
+      for (const k of ['running', 'queued', 'done', 'failed', 'cancelled', 'total']) {
+        document.getElementById(`lbl-${k}`).textContent = d.kpis[k];
+      }
+      document.querySelectorAll('.filters button').forEach((btn) => {
+        const f = btn.dataset.filter || '';
+        btn.textContent = f ? d.filters[f] : d.all;
+      });
+      document.getElementById('sse-label').textContent = d[state.sseState] || d.connecting;
+      render();
+    }
+
+    function initLocaleSelector() {
+      const sel = document.getElementById('lang-select');
+      sel.innerHTML = SUPPORTED_LOCALES.map(([code, label]) => `<option value="${code}">${label}</option>`).join('');
+      let initial = '';
+      try { initial = localStorage.getItem('aab_ui_locale') || ''; } catch {}
+      if (!initial) {
+        const nav = (navigator.language || 'pt-BR').toLowerCase();
+        const exact = SUPPORTED_LOCALES.find(([c]) => c.toLowerCase() === nav);
+        const byBase = SUPPORTED_LOCALES.find(([c]) => c.toLowerCase().startsWith(nav.split('-')[0]));
+        initial = (exact && exact[0]) || (byBase && byBase[0]) || 'pt-BR';
+      }
+      sel.addEventListener('change', (e) => applyLocale(e.target.value));
+      applyLocale(initial);
+    }
 
     function esc(s) {
       return String(s ?? '').replace(/[&<>"']/g, (c) => ({
@@ -259,6 +480,7 @@
 
     function render() {
       updateKpis();
+      const d = getDict();
       const q = state.search.trim().toLowerCase();
       const rows = Array.from(state.tasks.values())
         .sort((a, b) => b.id - a.id)
@@ -281,9 +503,9 @@
         const detail = t.summary
           ? esc(t.summary)
           : t.errorMessage
-            ? `<span class="err-tag">[${esc(t.errorClass || 'erro')}]</span> ${esc(t.errorMessage)}`
+            ? `<span class="err-tag">[${esc(t.errorClass || d.errorWord)}]</span> ${esc(t.errorMessage)}`
             : `<span class="muted">${esc(t.task)}</span>`;
-        const subTask = t.summary ? `<div class="muted" style="font-size:11px;margin-top:3px;">Ordem: ${esc(t.task)}</div>` : '';
+        const subTask = t.summary ? `<div class="muted" style="font-size:11px;margin-top:3px;">${esc(d.orderPrefix)}: ${esc(t.task)}</div>` : '';
         return `
           <tr>
             <td class="mono">#${t.id}</td>
@@ -291,12 +513,12 @@
             <td class="mono">${esc(t.backend)}</td>
             <td class="muted">${esc(t.origin)}</td>
             <td>
-              <span class="st st-${esc(t.status)}">${esc(statusLabels[t.status] || t.status)}</span>
-              ${t.cancelRequested && t.status === 'running' ? '<div class="muted" style="font-size:11px;">Cancelando…</div>' : ''}
+              <span class="st st-${esc(t.status)}">${esc(d.statuses[t.status] || t.status)}</span>
+              ${t.cancelRequested && t.status === 'running' ? `<div class="muted" style="font-size:11px;">${esc(d.cancelling)}</div>` : ''}
             </td>
             <td class="mono" style="white-space:nowrap;">${fmtDuration(t)}</td>
             <td>${detail}${subTask}</td>
-            <td>${canCancel ? `<button class="danger" onclick="cancelTask(${t.id})">Cancelar</button>` : '<span class="muted">—</span>'}</td>
+            <td>${canCancel ? `<button class="danger" onclick="cancelTask(${t.id})">${esc(d.cancel)}</button>` : '<span class="muted">—</span>'}</td>
           </tr>
         `;
       }).join('');
@@ -322,12 +544,14 @@
       const label = document.getElementById('sse-label');
       const es = new EventSource('/events');
       es.onopen = () => {
+        state.sseState = 'live';
         dot.classList.add('live');
-        label.textContent = 'Tempo real';
+        label.textContent = getDict().live;
       };
       es.onerror = () => {
+        state.sseState = 'reconnecting';
         dot.classList.remove('live');
-        label.textContent = 'Reconectando…';
+        label.textContent = getDict().reconnecting;
       };
       for (const ev of ['task.created', 'task.updated', 'task.done', 'task.failed', 'task.cancelled']) {
         es.addEventListener(ev, (e) => {
@@ -365,7 +589,7 @@
       const resp = await fetch('/tasks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project, backend, task }),
+        body: JSON.stringify({ project, backend, task, locale: state.locale }),
       });
       if (resp.ok) {
         document.getElementById('f-task').value = '';
@@ -373,10 +597,10 @@
       }
     });
 
+    initLocaleSelector();
     loadInitial();
     connectSSE();
     setInterval(() => {
-      // Refresh live elapsed clocks for running tasks without hammering the backend.
       if (Array.from(state.tasks.values()).some((t) => t.status === 'running')) render();
     }, 1000);
   </script>
