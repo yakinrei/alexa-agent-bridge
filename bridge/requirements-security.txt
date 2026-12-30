@@ -1,0 +1,2 @@
+# Required when VERIFY_ALEXA_SIGNATURE=true (default, fail-closed)
+cryptography>=42.0.0

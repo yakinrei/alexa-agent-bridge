@@ -2,6 +2,22 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.2 Security Hardening & macOS/Linux Launcher
+
+### Security (P0)
+- **Cryptographic Alexa request verification (`bridge/alexa_security.py`):**
+  - Enforces strict `SignatureCertChainUrl` SSRF checks (`https`, `s3.amazonaws.com`, port `443`/default, normalized `/echo.api/` path, no credentials, no redirects, 64 KB cap).
+  - Validates full X.509 certificate chain, validity window, `echo-api.amazon.com` SAN, and anchor trust against system root CAs using `cryptography` (`bridge/requirements-security.txt`).
+  - Verifies `Signature-256` (RSA-SHA256) or legacy `Signature` (RSA-SHA1) over exact raw HTTP POST bytes.
+  - Enforces ±150s `request.timestamp` replay window (returns HTTP `400` on invalid/missing signatures per Alexa certification spec; fails closed when `VERIFY_ALEXA_SIGNATURE=true`).
+- **Reverse-proxy loopback bypass fix (`bridge/server.py`):**
+  - Hardened `_is_loopback()` to reject requests carrying proxy forwarding headers (`X-Forwarded-For`, `Forwarded`, `X-Real-Ip`, `CF-Connecting-IP`, `Tailscale-Funnel-Request`, `Tailscale-User-Login`) so `/notify` and `/test-voice` cannot be reached externally through Tailscale Funnel or Cloudflare Tunnel when `NOTIFY_SECRET` is empty.
+- **Security test suite (`TestAlexaSecurity`, 17/17 tests passing):** real RSA-2048 X.509 CA/leaf tests covering valid SHA-256 & SHA-1, tampered bodies, bad cert URLs, expired/future timestamps, wrong SAN, expired cert, untrusted roots, unsigned `/alexa` (400), and spoofed loopback `/notify` (403).
+
+### Cross-platform & Maintenance
+- Added lightweight POSIX launcher `bridge/scripts/start.sh` for macOS and Linux (supports `python3`, optional `alexa-remote-daemon.js`, and `tailscale` or `cloudflared`).
+- Updated `plugin.json` to `1.2.0` with accurate architecture description (removed stale "via Voice Monkey" text) and exposed `version`, `verify_alexa_signature`, `cryptography_available`, and `skill_id_configured` in `/health`.
+
 ## 2026-12-30 — Local Unlimited TTS + Tailscale Funnel + Expanded Auto-Heal
 
 ### Why we changed

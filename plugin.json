@@ -1,8 +1,8 @@
 {
   "name": "alexa-agent-bridge",
   "displayName": "Alexa Agent Bridge",
-  "version": "1.0.0",
-  "description": "Two-way voice bridge connecting Amazon Alexa (via Voice Monkey) to Antigravity, DeepSeek Harness (dsh), Claude Code, and OpenAI Codex CLI, with 13 Alexa locales and automatic completion announcements.",
+  "version": "1.2.0",
+  "description": "Two-way voice bridge connecting Amazon Alexa (via Tailscale Funnel or Cloudflare Tunnel + unlimited local alexa-remote2 TTS) to Antigravity, DeepSeek Harness (dsh), Claude Code, and OpenAI Codex CLI, with cryptographic Alexa request verification, 13 Alexa locales, and automatic completion announcements.",
   "author": {
     "name": "yakinrei",
     "url": "https://github.com/yakinrei"

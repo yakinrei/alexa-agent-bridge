@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import datetime as dt
 import json
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +19,7 @@ BRIDGE_DIR = Path(__file__).resolve().parent.parent
 if str(BRIDGE_DIR) not in sys.path:
     sys.path.insert(0, str(BRIDGE_DIR))
 
+import alexa_security
 import server
 from backends import get_backend
 from backends.base import TaskResult
@@ -238,6 +242,179 @@ class TestOneShotAutoHeal(unittest.TestCase):
         self.assertIn("offline", mock_speak.call_args.args[0].lower())
 
 
+class TestAlexaSecurity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not alexa_security.HAS_CRYPTOGRAPHY:
+            raise unittest.SkipTest("cryptography package not installed")
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        now = dt.datetime.now(dt.timezone.utc)
+        cls.now = now
+        cls.ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test Alexa Root CA")])
+        cls.ca_cert = (
+            x509.CertificateBuilder()
+            .subject_name(ca_name)
+            .issuer_name(ca_name)
+            .public_key(cls.ca_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - dt.timedelta(days=1))
+            .not_valid_after(now + dt.timedelta(days=30))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(cls.ca_key, hashes.SHA256())
+        )
+
+        cls.leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.leaf_cert = cls._make_leaf(cls.leaf_key, "echo-api.amazon.com", now - dt.timedelta(hours=1), now + dt.timedelta(days=7))
+        cls.bad_san_cert = cls._make_leaf(cls.leaf_key, "evil.example.com", now - dt.timedelta(hours=1), now + dt.timedelta(days=7))
+        cls.expired_cert = cls._make_leaf(cls.leaf_key, "echo-api.amazon.com", now - dt.timedelta(days=10), now - dt.timedelta(days=1))
+
+        cls.valid_url = "https://s3.amazonaws.com/echo.api/echo-api-cert-test.pem"
+
+    @classmethod
+    def _make_leaf(cls, key, san_dns: str, not_before: dt.datetime, not_after: dt.datetime):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.x509.oid import NameOID
+
+        leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, san_dns)])
+        return (
+            x509.CertificateBuilder()
+            .subject_name(leaf_name)
+            .issuer_name(cls.ca_cert.subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(not_before)
+            .not_valid_after(not_after)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(san_dns)]), critical=False)
+            .sign(cls.ca_key, hashes.SHA256())
+        )
+
+    def _sign(self, raw: bytes, alg: str = "sha256") -> str:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        hash_alg = hashes.SHA256() if alg == "sha256" else hashes.SHA1()
+        sig = self.leaf_key.sign(raw, padding.PKCS1v15(), hash_alg)
+        return base64.b64encode(sig).decode("ascii")
+
+    def _make_payload(self, ts: dt.datetime | None = None, app_id: str = "amzn1.ask.skill.test") -> tuple[bytes, dict]:
+        t_val = (ts or self.now).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data = {
+            "session": {"application": {"applicationId": app_id}},
+            "request": {"type": "LaunchRequest", "locale": "pt-BR", "timestamp": t_val},
+        }
+        return json.dumps(data).encode("utf-8"), data
+
+    def test_valid_sha256_and_legacy_sha1_signatures_pass(self) -> None:
+        raw, data = self._make_payload()
+        fetcher = lambda _url: [self.leaf_cert]
+        alexa_security.verify_alexa_request(
+            raw,
+            {"SignatureCertChainUrl": self.valid_url, "Signature-256": self._sign(raw, "sha256")},
+            data,
+            now=self.now,
+            cert_fetcher=fetcher,
+            trusted_roots=[self.ca_cert],
+        )
+        alexa_security.verify_alexa_request(
+            raw,
+            {"SignatureCertChainUrl": self.valid_url, "Signature": self._sign(raw, "sha1")},
+            data,
+            now=self.now,
+            cert_fetcher=fetcher,
+            trusted_roots=[self.ca_cert],
+        )
+
+    def test_tampered_body_rejected(self) -> None:
+        raw, data = self._make_payload()
+        sig = self._sign(raw, "sha256")
+        tampered = raw + b" "
+        with self.assertRaises(alexa_security.AlexaVerificationError):
+            alexa_security.verify_alexa_request(
+                tampered,
+                {"SignatureCertChainUrl": self.valid_url, "Signature-256": sig},
+                data,
+                now=self.now,
+                cert_fetcher=lambda _u: [self.leaf_cert],
+                trusted_roots=[self.ca_cert],
+            )
+
+    def test_invalid_cert_urls_rejected(self) -> None:
+        bad_urls = [
+            "http://s3.amazonaws.com/echo.api/cert.pem",
+            "https://evil.example.com/echo.api/cert.pem",
+            "https://s3.amazonaws.com:8443/echo.api/cert.pem",
+            "https://s3.amazonaws.com/echo.api/../other/cert.pem",
+            "https://s3.amazonaws.com/other/cert.pem",
+            "https://user:pass@s3.amazonaws.com/echo.api/cert.pem",
+            "",
+        ]
+        for url in bad_urls:
+            with self.assertRaises(alexa_security.AlexaVerificationError, msg=f"Should reject {url}"):
+                alexa_security.validate_cert_chain_url(url)
+
+    def test_expired_and_future_timestamps_rejected(self) -> None:
+        for delta in (-151, 151):
+            raw, data = self._make_payload(ts=self.now + dt.timedelta(seconds=delta))
+            with self.assertRaises(alexa_security.AlexaVerificationError):
+                alexa_security.verify_alexa_request(
+                    raw,
+                    {"SignatureCertChainUrl": self.valid_url, "Signature-256": self._sign(raw)},
+                    data,
+                    now=self.now,
+                    cert_fetcher=lambda _u: [self.leaf_cert],
+                    trusted_roots=[self.ca_cert],
+                )
+
+    def test_bad_san_expired_cert_and_untrusted_root_rejected(self) -> None:
+        raw, data = self._make_payload()
+        headers = {"SignatureCertChainUrl": self.valid_url, "Signature-256": self._sign(raw)}
+        with self.assertRaises(alexa_security.AlexaVerificationError):
+            alexa_security.verify_alexa_request(raw, headers, data, now=self.now, cert_fetcher=lambda _u: [self.bad_san_cert], trusted_roots=[self.ca_cert])
+        with self.assertRaises(alexa_security.AlexaVerificationError):
+            alexa_security.verify_alexa_request(raw, headers, data, now=self.now, cert_fetcher=lambda _u: [self.expired_cert], trusted_roots=[self.ca_cert])
+        with self.assertRaises(alexa_security.AlexaVerificationError):
+            alexa_security.verify_alexa_request(raw, headers, data, now=self.now, cert_fetcher=lambda _u: [self.leaf_cert], trusted_roots=[])
+
+    def test_http_rejects_unsigned_alexa_and_proxied_loopback_notify(self) -> None:
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(server, "VERIFY_ALEXA_SIGNATURE", True), patch.object(server, "NOTIFY_SECRET", ""):
+                # 1. Unsigned /alexa request must return 400
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/alexa",
+                    data=json.dumps({"request": {"type": "LaunchRequest", "locale": "pt-BR"}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+
+                # 2. /notify with Tailscale Funnel / Cloudflare proxy header must return 403 even from 127.0.0.1
+                for proxy_hdr in ("X-Forwarded-For", "Tailscale-Funnel-Request", "CF-Connecting-IP"):
+                    req_n = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/notify",
+                        data=json.dumps({"text": "spoofed"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", proxy_hdr: "203.0.113.10"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                        urllib.request.urlopen(req_n, timeout=5)
+                    self.assertEqual(ctx2.exception.code, 403, f"Should reject spoofed loopback with {proxy_hdr}")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
 class TestAllLocalesHttpSmoke(unittest.TestCase):
     def test_launch_request_all_13_locales(self) -> None:
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
@@ -245,7 +422,7 @@ class TestAllLocalesHttpSmoke(unittest.TestCase):
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         try:
-            with patch.object(server, "ALEXA_SKILL_ID", ""):
+            with patch.object(server, "ALEXA_SKILL_ID", ""), patch.object(server, "VERIFY_ALEXA_SIGNATURE", False):
                 for code in SUPPORTED_ALEXA_LOCALES:
                     _, loc = load_locale(code)
                     payload = {"request": {"type": "LaunchRequest", "locale": code}}

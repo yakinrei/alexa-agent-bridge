@@ -56,12 +56,16 @@ Veja os detalhes em [CHANGELOG.md](CHANGELOG.md):
 
 ## Notas e limitações
 
-- **Windows na v1:** scripts em PowerShell 5.1; suporte a macOS/Linux fica para a v2.
+- **Windows + macOS/Linux:** scripts em PowerShell 5.1 (`bridge\scripts\Start.bat` / `AutoHeal.bat` / `Stop.bat`) no Windows, mais o launcher leve `bridge/scripts/start.sh` para macOS e Linux.
 - **Tailscale Funnel vs. rede local:** uma Alexa Custom Skill exige um endpoint HTTPS público (porta `443`) acessível pela nuvem da Amazon. O Tailscale Funnel oferece URL fixa `*.ts.net` grátis com limite de uso justo de banda (plano Personal, uso não comercial) — mais que suficiente para webhooks JSON de ~1–3 KB. Os avisos de conclusão via `alexa-remote2` já não usam túnel nenhum.
 - **Reinício do Antigravity (limitação na sincronização de porta/token):** os hooks `SessionStart` e `Stop` estão preparados para sincronizar `ANTIGRAVITY_LS_ADDRESS` e `ANTIGRAVITY_CSRF_TOKEN` no `bridge/.env` (e o `server.py` os relê antes do envio). Porém, o Antigravity filtra variáveis `ANTIGRAVITY_*` de servidores MCP de plugins e pode não expô-las aos hooks antes de uma interação. Se reiniciar o Antigravity e as ordens falharem com conexão recusada, rode `bridge\scripts\start.ps1` de dentro do Antigravity.
 - **Descoberta automática do Antigravity (melhor esforço):** lê `~/.gemini/antigravity/conversation_summaries.db` em modo somente leitura. Se o schema mudar em uma atualização futura, cai para os apelidos do `bridge/config.json` e sinaliza `discovery_warning` no `/health`.
 - **Migração do `alexa-protocol-notifier` antigo:** desative ou desinstale o plugin antigo depois de ativar o `alexa-agent-bridge` para evitar avisos duplicados.
-- **Segurança:** `/alexa` valida `ALEXA_SKILL_ID` quando configurado, e `/notify` aceita apenas loopback (ou `NOTIFY_SECRET`). A validação da assinatura da requisição da Alexa fica para a v2. Nunca versione `.env`, `config.json`, `alexa-cookie.json`, logs ou `state/`.
+- **Segurança (v1.2 — fail-closed por padrão):**
+  - Verificação criptográfica das requisições `/alexa` em [bridge/alexa_security.py](bridge/alexa_security.py): validação estrita de `SignatureCertChainUrl` contra SSRF (`https`, `s3.amazonaws.com`, porta `443`, path `/echo.api/` normalizado, sem redirecionamentos), cadeia X.509 e raiz confiável, SAN `echo-api.amazon.com`, assinatura `Signature-256` (RSA-SHA256) / `Signature` (RSA-SHA1) sobre o corpo bruto e janela de ±150s em `request.timestamp` (`pip install -r bridge/requirements-security.txt`).
+  - Validação de `ALEXA_SKILL_ID` em tempo constante (`hmac.compare_digest`).
+  - Proteção contra loopback falso via proxy reverso em `/notify` e `/test-voice`: requisições com cabeçalhos de encaminhamento (`X-Forwarded-For`, `Tailscale-Funnel-Request`, `CF-Connecting-IP`, etc.) são bloqueadas sem `NOTIFY_SECRET`.
+  - Nunca versione `.env`, `config.json`, `alexa-cookie.json`, logs ou `state/`.
 
 ## Testes
 

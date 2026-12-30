@@ -28,6 +28,7 @@ PLUGIN_ROOT = BASE_DIR.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+from alexa_security import AlexaVerificationError, HAS_CRYPTOGRAPHY, verify_alexa_request
 from backends import BACKEND_CLASSES, get_backend
 from backends.base import AgentBackend, create_project_folder
 from i18n import (
@@ -81,6 +82,7 @@ DEFAULT_PROJECT_NAME = os.environ.get("DEFAULT_PROJECT_NAME", "").strip()
 PROJECTS_BASE_DIR = os.environ.get("PROJECTS_BASE_DIR", "").strip()
 
 ALEXA_SKILL_ID = os.environ.get("ALEXA_SKILL_ID", "").strip()
+VERIFY_ALEXA_SIGNATURE = os.environ.get("VERIFY_ALEXA_SIGNATURE", "true").strip().lower() not in ("0", "false", "no", "off")
 NOTIFY_SECRET = os.environ.get("NOTIFY_SECRET", "").strip()
 
 VOICEMONKEY_TOKEN = os.environ.get("VOICEMONKEY_TOKEN", "").strip()
@@ -645,7 +647,7 @@ def dispatch_create_project(
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.0"
+    server_version = "AlexaAgentBridge/1.2"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
@@ -658,20 +660,34 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _read_json(self) -> dict[str, Any]:
+    def _read_raw_and_json(self) -> tuple[bytes, dict[str, Any]]:
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length <= 0:
-            return {}
+            return b"", {}
         if length > 1024 * 1024:
             raise ValueError("Payload too large")
-        raw = self.rfile.read(length).decode("utf-8")
-        data = json.loads(raw) if raw else {}
+        raw_bytes = self.rfile.read(length)
+        text = raw_bytes.decode("utf-8")
+        data = json.loads(text) if text else {}
         if not isinstance(data, dict):
             raise ValueError("Expected JSON object")
-        return data
+        return raw_bytes, data
+
+    _PROXY_HEADERS = (
+        "X-Forwarded-For",
+        "Forwarded",
+        "X-Real-Ip",
+        "CF-Connecting-IP",
+        "Tailscale-Funnel-Request",
+        "Tailscale-User-Login",
+    )
 
     def _is_loopback(self) -> bool:
-        return self.client_address[0] in ("127.0.0.1", "::1")
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            return False
+        # Reverse proxies (Tailscale Funnel / Cloudflare Tunnel) connect from 127.0.0.1
+        # and attach forwarding headers; never trust proxied requests as loopback.
+        return not any(self.headers.get(h) for h in self._PROXY_HEADERS)
 
     def _authorized_notify(self) -> bool:
         if NOTIFY_SECRET:
@@ -697,6 +713,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
+                    "version": "1.2.0",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -704,6 +721,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "voicemonkey_configured": bool(VOICEMONKEY_TOKEN and VOICEMONKEY_DEVICE),
                     "voicemonkey_api_version": VOICEMONKEY_API_VERSION,
                     "auto_heal_on_error": AUTO_HEAL_ON_ERROR,
+                    "verify_alexa_signature": VERIFY_ALEXA_SIGNATURE,
+                    "cryptography_available": HAS_CRYPTOGRAPHY,
+                    "skill_id_configured": bool(ALEXA_SKILL_ID),
                     "notifier_enabled": shared.get("enabled", True),
                     "projects_mapped": sorted(projects.keys()),
                     "projects_base_dir_configured": bool(PROJECTS_BASE_DIR),
@@ -714,13 +734,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         try:
-            data = self._read_json()
+            raw_bytes, data = self._read_raw_and_json()
         except Exception as exc:
             self._send_json(400, {"error": f"Invalid JSON: {exc}"})
             return
 
         if self.path == "/alexa":
-            self._handle_alexa(data)
+            self._handle_alexa(raw_bytes, data)
             return
         if self.path == "/notify":
             self._handle_notify(data)
@@ -766,7 +786,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 return t(loc, "starting_default_agent", agent=agent_label)
         return t(loc, "starting", name=spoken) if spoken else t(loc, "starting_default")
 
-    def _handle_alexa(self, data: dict[str, Any]) -> None:
+    def _handle_alexa(self, raw_bytes: bytes, data: dict[str, Any]) -> None:
+        if VERIFY_ALEXA_SIGNATURE:
+            try:
+                verify_alexa_request(raw_bytes, self.headers, data)
+            except AlexaVerificationError as exc:
+                log.warning("Rejected unverified Alexa request: %s", exc)
+                self._send_json(400, {"error": "Invalid Alexa request signature"})
+                return
+
         if not self._authorized_alexa(data):
             log.warning("Rejected Alexa request with invalid applicationId.")
             self._send_json(403, {"error": "Forbidden"})
@@ -1111,7 +1139,18 @@ def main() -> None:
     backend = get_backend(DEFAULT_BACKEND)
     projects = _list_all_projects(backend)
     server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
-    log.info("Alexa Agent Bridge listening on http://%s:%d (backend=%s, locale=%s)", HOST, PORT, backend.name, BRIDGE_LOCALE)
+    log.info(
+        "Alexa Agent Bridge v1.2 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s)",
+        HOST,
+        PORT,
+        backend.name,
+        BRIDGE_LOCALE,
+        VERIFY_ALEXA_SIGNATURE,
+    )
+    if not VERIFY_ALEXA_SIGNATURE:
+        log.warning("SECURITY WARNING: VERIFY_ALEXA_SIGNATURE=false — Alexa signature checks are DISABLED.")
+    if not ALEXA_SKILL_ID:
+        log.warning("SECURITY WARNING: ALEXA_SKILL_ID is empty — applicationId restriction is disabled.")
     log.info("Discovered projects (%d): %s", len(projects), sorted(projects.keys())[:30])
     try:
         server.serve_forever()

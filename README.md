@@ -56,12 +56,16 @@ See [CHANGELOG.md](CHANGELOG.md) for full details:
 
 ## Notes & Limitations
 
-- **Windows v1:** PowerShell 5.1 scripts are included for Windows; macOS/Linux scripts are planned for v2.
+- **Windows + macOS/Linux launchers:** PowerShell 5.1 scripts (`bridge\scripts\Start.bat` / `AutoHeal.bat` / `Stop.bat`) for Windows, plus a lightweight POSIX launcher (`bridge/scripts/start.sh`) for macOS and Linux.
 - **Tailscale Funnel vs. LAN-only:** Alexa Custom Skills require a public HTTPS endpoint (port `443`) called by Amazon's cloud servers. Tailscale Funnel provides a free fixed `*.ts.net` URL with fair-use bandwidth limits (non-commercial Personal plan) — plenty for ~1–3 KB JSON voice webhooks. Outbound completion announcements via `alexa-remote2` need no tunnel at all.
 - **Antigravity restart (port/token sync limitation):** `SessionStart` and `Stop` hooks are wired to sync `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` into `bridge/.env` (and `server.py` reloads them before dispatch). However, Antigravity strips `ANTIGRAVITY_*` env vars from plugin MCP servers and may not expose them to hooks before interaction. If Antigravity restarts and voice orders return connection refused, run `bridge\scripts\start.ps1` from inside Antigravity.
 - **Best-effort Antigravity discovery:** `antigravity` reads `~/.gemini/antigravity/conversation_summaries.db` read-only. If a future schema change breaks discovery, it falls back to `bridge/config.json` aliases and reports `discovery_warning` in `/health`.
 - **Migrating from standalone `alexa-protocol-notifier`:** disable or uninstall the old plugin after enabling `alexa-agent-bridge` to avoid duplicate announcements.
-- **Security:** `ALEXA_SKILL_ID` validation is enforced on `/alexa` when set, and `/notify` only accepts loopback requests (or matching `NOTIFY_SECRET`). Alexa request signature verification is planned for v2. Never commit `.env`, `config.json`, `alexa-cookie.json`, logs, or state files.
+- **Security (v1.2 — fail-closed by default):**
+  - Cryptographic verification of inbound `/alexa` requests via [bridge/alexa_security.py](bridge/alexa_security.py): strict `SignatureCertChainUrl` SSRF checks (`https`, `s3.amazonaws.com`, port `443`, normalized `/echo.api/` path, no redirects), X.509 chain & root CA trust validation, `echo-api.amazon.com` SAN check, `Signature-256` (RSA-SHA256) / legacy `Signature` (RSA-SHA1) verification over raw POST bytes, and ±150s `request.timestamp` replay protection (`pip install -r bridge/requirements-security.txt`).
+  - Constant-time `ALEXA_SKILL_ID` enforcement (`hmac.compare_digest`).
+  - Reverse-proxy loopback hardening on `/notify` and `/test-voice`: requests carrying forwarding headers (`X-Forwarded-For`, `Tailscale-Funnel-Request`, `CF-Connecting-IP`, etc.) are rejected unless authenticated with `NOTIFY_SECRET`.
+  - Never commit `.env`, `config.json`, `alexa-cookie.json`, logs, or state files.
 
 ## Tests
 
