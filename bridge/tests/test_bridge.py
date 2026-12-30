@@ -686,6 +686,64 @@ class TestAlexaEndToEndAndConcurrency(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
 
+    def test_clear_finished_tasks_preserves_active_and_resets_id_sequence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            t_done = tmp_store.create_task(backend="dsh", project="Arena", task_text="old done")
+            tmp_store.finish_task(t_done["id"], "done", summary="ok")
+            t_fail = tmp_store.create_task(backend="dsh", project="Arena", task_text="old fail")
+            tmp_store.finish_task(t_fail["id"], "failed", error_class="agent_exit", error_message="err")
+            t_cancel = tmp_store.create_task(backend="dsh", project="Docs", task_text="old cancel")
+            tmp_store.request_cancel(t_cancel["id"])
+            t_run = tmp_store.create_task(backend="dsh", project="Site", task_text="active run")
+            tmp_store.mark_running(t_run["id"])
+            t_q = tmp_store.create_task(backend="dsh", project="App", task_text="queued")
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(server, "TASK_STORE", tmp_store), patch.object(server, "NOTIFY_SECRET", ""):
+                    # Proxied clear MUST return 403
+                    req_proxy = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/clear",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json", "Tailscale-Funnel-Request": "?1"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req_proxy, timeout=5)
+                    self.assertEqual(ctx.exception.code, 403)
+
+                    # Local clear deletes only done/failed/cancelled
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/clear",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(data["deleted"], 3)
+                    self.assertEqual(data["remaining"], 2)
+                    self.assertFalse(data["resetSequence"])
+                    self.assertIsNotNone(tmp_store.get_task(t_run["id"]))
+                    self.assertIsNotNone(tmp_store.get_task(t_q["id"]))
+
+                    # Once active tasks finish and clear runs again, sequence resets to #1
+                    tmp_store.finish_task(t_run["id"], "done")
+                    tmp_store.request_cancel(t_q["id"])
+                    res2 = tmp_store.clear_finished_tasks()
+                    self.assertEqual(res2["deleted"], 2)
+                    self.assertEqual(res2["remaining"], 0)
+                    self.assertTrue(res2["resetSequence"])
+                    fresh = tmp_store.create_task(backend="dsh", project="Arena", task_text="fresh")
+                    self.assertEqual(fresh["id"], 1)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
     def test_alexa_two_step_status_and_cancel_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_store = TaskStore(Path(tmp) / "tasks.db", EventBus())

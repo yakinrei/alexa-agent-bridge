@@ -173,6 +173,7 @@
     </div>
     <div style="display:flex;gap:8px;align-items:center;">
       <select id="lang-select" aria-label="Language" style="padding:7px 10px;"></select>
+      <button id="clear-btn" class="ghost" style="padding:7px 12px;font-size:13px;" disabled>Limpar</button>
       <button id="toggle-new" class="primary">+ Nova Tarefa</button>
     </div>
   </header>
@@ -285,6 +286,7 @@
         searchPh: 'Filtrar projeto, agente ou ordem…',
         empty: 'Nenhuma tarefa registrada ainda.',
         cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Ordem', errorWord: 'erro',
+        clear: 'Limpar', clearConfirm: 'Limpar tarefas concluídas, falhas e canceladas? Tarefas rodando ou na fila serão mantidas.',
         log: 'Log', logTitle: 'Log da tarefa', logEmpty: 'Nenhum log de execução capturado para esta tarefa.', close: 'Fechar', copy: 'Copiar', copied: 'Copiado!',
         all: 'Todas',
         kpis: { running: 'Em execução', queued: 'Na fila', done: 'Concluídas', failed: 'Falhas', cancelled: 'Canceladas', total: 'Total' },
@@ -302,6 +304,7 @@
         searchPh: 'Filter project, agent, or task…',
         empty: 'No tasks recorded yet.',
         cancel: 'Cancel', cancelling: 'Cancelling…', orderPrefix: 'Task', errorWord: 'error',
+        clear: 'Clear', clearConfirm: 'Clear done, failed, and cancelled tasks? Running and queued tasks will be kept.',
         log: 'Log', logTitle: 'Task log', logEmpty: 'No execution log captured for this task.', close: 'Close', copy: 'Copy', copied: 'Copied!',
         all: 'All',
         kpis: { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', total: 'Total' },
@@ -319,6 +322,7 @@
         searchPh: 'Filtrar proyecto, agente u orden…',
         empty: 'Aún no hay tareas registradas.',
         cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Orden', errorWord: 'error',
+        clear: 'Limpiar', clearConfirm: '¿Limpiar tareas completadas, fallidas y canceladas? Las que están ejecutando o en cola se mantendrán.',
         log: 'Log', logTitle: 'Registro de tarea', logEmpty: 'No se capturó ningún registro de ejecución para esta tarea.', close: 'Cerrar', copy: 'Copiar', copied: '¡Copiado!',
         all: 'Todas',
         kpis: { running: 'En ejecución', queued: 'En cola', done: 'Completadas', failed: 'Fallidas', cancelled: 'Canceladas', total: 'Total' },
@@ -336,6 +340,7 @@
         searchPh: 'Filtrer projet, agent ou tâche…',
         empty: 'Aucune tâche enregistrée.',
         cancel: 'Annuler', cancelling: 'Annulation…', orderPrefix: 'Tâche', errorWord: 'erreur',
+        clear: 'Effacer', clearConfirm: 'Supprimer les tâches terminées, échouées et annulées ? Les tâches en cours ou en file seront conservées.',
         log: 'Journal', logTitle: 'Journal de la tâche', logEmpty: 'Aucun journal capturé pour cette tâche.', close: 'Fermer', copy: 'Copier', copied: 'Copié !',
         all: 'Toutes',
         kpis: { running: 'En cours', queued: 'En file', done: 'Terminées', failed: 'Échouées', cancelled: 'Annulées', total: 'Total' },
@@ -353,6 +358,7 @@
         searchPh: 'Projekt, Agent oder Aufgabe filtern…',
         empty: 'Noch keine Aufgaben vorhanden.',
         cancel: 'Abbrechen', cancelling: 'Abbruch…', orderPrefix: 'Aufgabe', errorWord: 'Fehler',
+        clear: 'Leeren', clearConfirm: 'Fertige, fehlgeschlagene und abgebrochene Aufgaben löschen? Laufende und wartende bleiben erhalten.',
         log: 'Log', logTitle: 'Aufgaben-Log', logEmpty: 'Kein Ausführungs-Log für diese Aufgabe erfasst.', close: 'Schließen', copy: 'Kopieren', copied: 'Kopiert!',
         all: 'Alle',
         kpis: { running: 'Läuft', queued: 'Warteschlange', done: 'Fertig', failed: 'Fehler', cancelled: 'Abgebrochen', total: 'Gesamt' },
@@ -370,6 +376,7 @@
         searchPh: 'Filtra progetto, agente o attività…',
         empty: 'Nessuna attività registrata.',
         cancel: 'Annulla', cancelling: 'Annullamento…', orderPrefix: 'Attività', errorWord: 'errore',
+        clear: 'Pulisci', clearConfirm: 'Rimuovere le attività completate, fallite e annullate? Quelle in corso o in coda saranno mantenute.',
         log: 'Log', logTitle: 'Log attività', logEmpty: 'Nessun log di esecuzione acquisito per questa attività.', close: 'Chiudi', copy: 'Copia', copied: 'Copiato!',
         all: 'Tutte',
         kpis: { running: 'In corso', queued: 'In coda', done: 'Completate', failed: 'Fallite', cancelled: 'Annullate', total: 'Totale' },
@@ -387,6 +394,7 @@
         searchPh: 'Filter project, agent of taak…',
         empty: 'Nog geen taken vastgelegd.',
         cancel: 'Annuleren', cancelling: 'Annuleren…', orderPrefix: 'Taak', errorWord: 'fout',
+        clear: 'Wissen', clearConfirm: 'Voltooide, mislukte en geannuleerde taken wissen? Actieve en wachtende taken blijven behouden.',
         log: 'Log', logTitle: 'Taaklog', logEmpty: 'Geen uitvoeringslog vastgelegd voor deze taak.', close: 'Sluiten', copy: 'Kopiëren', copied: 'Gekopieerd!',
         all: 'Alle',
         kpis: { running: 'Actief', queued: 'Wachtrij', done: 'Klaar', failed: 'Mislukt', cancelled: 'Geannuleerd', total: 'Totaal' },
@@ -404,6 +412,7 @@
         searchPh: 'プロジェクト・エージェント・指示で絞り込み…',
         empty: 'まだタスクはありません。',
         cancel: 'キャンセル', cancelling: 'キャンセル中…', orderPrefix: '指示', errorWord: 'エラー',
+        clear: '履歴をクリア', clearConfirm: '完了・失敗・キャンセル済みのタスクを削除しますか？実行中および待機中のタスクは保持されます。',
         log: 'ログ', logTitle: 'タスクログ', logEmpty: 'このタスクの実行ログはありません。', close: '閉じる', copy: 'コピー', copied: 'コピーしました',
         all: 'すべて',
         kpis: { running: '実行中', queued: '待機中', done: '完了', failed: '失敗', cancelled: 'キャンセル', total: '合計' },
@@ -421,6 +430,7 @@
         searchPh: 'प्रोजेक्ट, एजेंट या निर्देश फ़िल्टर करें…',
         empty: 'अभी कोई कार्य दर्ज नहीं है।',
         cancel: 'रद्द करें', cancelling: 'रद्द हो रहा है…', orderPrefix: 'निर्देश', errorWord: 'त्रुटि',
+        clear: 'साफ़ करें', clearConfirm: 'पूर्ण, विफल और रद्द किए गए कार्य हटाएँ? चल रहे और कतार में लगे कार्य सुरक्षित रहेंगे।',
         log: 'लॉग', logTitle: 'कार्य लॉग', logEmpty: 'इस कार्य के लिए कोई निष्पादन लॉग उपलब्ध नहीं है।', close: 'बंद करें', copy: 'कॉपी करें', copied: 'कॉपी हो गया!',
         all: 'सभी',
         kpis: { running: 'चल रहा है', queued: 'कतार में', done: 'पूर्ण', failed: 'विफल', cancelled: 'रद्द', total: 'कुल' },
@@ -453,6 +463,7 @@
       document.getElementById('lang-select').value = valid;
       document.getElementById('ui-subtitle').textContent = d.subtitle;
       document.getElementById('toggle-new').textContent = d.newTask;
+      document.getElementById('clear-btn').textContent = d.clear;
       document.getElementById('btn-run').textContent = d.run;
       document.getElementById('opt-default').textContent = d.defaultAgent;
       document.getElementById('lbl-project').textContent = d.project;
@@ -525,6 +536,12 @@
       for (const k of ['running', 'queued', 'done', 'failed', 'cancelled', 'total']) {
         const el = document.getElementById(`kpi-${k}`);
         if (el) el.textContent = String(s[k] ?? 0);
+      }
+      const clearable = Number(s.done || 0) + Number(s.failed || 0) + Number(s.cancelled || 0);
+      const clearBtn = document.getElementById('clear-btn');
+      if (clearBtn) {
+        clearBtn.disabled = clearable === 0;
+        clearBtn.style.opacity = clearable === 0 ? '0.45' : '1';
       }
     }
 
@@ -669,6 +686,18 @@
           } catch {}
         });
       }
+      es.addEventListener('tasks.cleared', (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          for (const [id, task] of Array.from(state.tasks.entries())) {
+            if (task.status === 'done' || task.status === 'failed' || task.status === 'cancelled') {
+              state.tasks.delete(id);
+            }
+          }
+          if (payload.stats) state.stats = payload.stats;
+          render();
+        } catch {}
+      });
     }
 
     document.querySelectorAll('.filters button').forEach((btn) => {
@@ -685,6 +714,21 @@
     });
     document.getElementById('toggle-new').addEventListener('click', () => {
       document.getElementById('new-task-form').classList.toggle('open');
+    });
+    document.getElementById('clear-btn').addEventListener('click', async () => {
+      const d = getDict();
+      if (!confirm(d.clearConfirm)) return;
+      const resp = await fetch('/tasks/clear', { method: 'POST' });
+      if (resp.ok) {
+        const data = await resp.json();
+        for (const [id, task] of Array.from(state.tasks.entries())) {
+          if (task.status === 'done' || task.status === 'failed' || task.status === 'cancelled') {
+            state.tasks.delete(id);
+          }
+        }
+        if (data.stats) state.stats = data.stats;
+        render();
+      }
     });
     document.getElementById('new-task-form').addEventListener('submit', async (e) => {
       e.preventDefault();

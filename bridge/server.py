@@ -930,6 +930,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if route == "/tasks":
             self._handle_create_task_api(data)
             return
+        if route == "/tasks/clear":
+            self._handle_clear_tasks_api()
+            return
         m_cancel = re.match(r"^/tasks/(\d+)/cancel$", route)
         if m_cancel:
             self._handle_cancel_task_api(int(m_cancel.group(1)))
@@ -952,6 +955,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
         _, loc = load_locale(data.get("locale"), BRIDGE_LOCALE)
         task_id = self._start_task(project_name, task_text, loc, backend_override=backend_override, origin="api")
         self._send_json(202, {"ok": True, "taskId": task_id, "task": TASK_STORE.get_task(task_id)})
+
+    def _handle_clear_tasks_api(self) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        result = TASK_STORE.clear_finished_tasks()
+        self._send_json(200, {"ok": True, **result})
 
     def _handle_cancel_task_api(self, task_id: int) -> None:
         if not self._authorized_notify():

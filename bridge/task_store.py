@@ -492,6 +492,39 @@ class TaskStore:
             finally:
                 con.close()
 
+    def clear_finished_tasks(self) -> dict[str, Any]:
+        """Delete done/failed/cancelled tasks and reset the ID sequence when safe.
+
+        Active tasks (queued/running) are never touched. If no tasks remain, the
+        next task ID resets to 1; otherwise the sequence is set to MAX(id).
+        """
+        with self._lock:
+            con = self._connect()
+            try:
+                cur = con.execute("DELETE FROM tasks WHERE status IN ('done', 'failed', 'cancelled')")
+                deleted = int(cur.rowcount or 0)
+                rem_row = con.execute("SELECT COUNT(*) AS c, COALESCE(MAX(id), 0) AS m FROM tasks").fetchone()
+                remaining = int(rem_row["c"]) if rem_row else 0
+                max_id = int(rem_row["m"]) if rem_row else 0
+                reset_seq = False
+                try:
+                    if remaining == 0:
+                        con.execute("DELETE FROM sqlite_sequence WHERE name='tasks'")
+                        reset_seq = True
+                    else:
+                        con.execute("UPDATE sqlite_sequence SET seq=? WHERE name='tasks'", (max_id,))
+                except sqlite3.OperationalError:
+                    pass
+                con.commit()
+            finally:
+                con.close()
+        stats = self.stats()
+        self.event_bus.publish(
+            "tasks.cleared",
+            {"deleted": deleted, "remaining": remaining, "resetSequence": reset_seq, "stats": stats},
+        )
+        return {"deleted": deleted, "remaining": remaining, "resetSequence": reset_seq, "stats": stats}
+
     def stats(self) -> dict[str, int]:
         counts = {s: 0 for s in VALID_STATUSES}
         counts["total"] = 0
