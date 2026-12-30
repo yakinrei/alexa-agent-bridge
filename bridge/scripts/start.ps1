@@ -233,6 +233,7 @@ if ($TunnelProvider -eq "tailscale") {
     if ($OldCf) { $OldCf | Stop-Process -Force -ErrorAction SilentlyContinue }
 
     Write-Host "[..] Ensuring Tailscale Funnel on HTTPS 443 -> 127.0.0.1:$Port..." -ForegroundColor Yellow
+    $null = & $TsExe set --unattended 2>&1
     $null = & $TsExe funnel --bg --https=443 "http://127.0.0.1:$Port" 2>&1
     $st = (& $TsExe status --json 2>$null | ConvertFrom-Json)
     $dnsName = [string]$st.Self.DNSName
