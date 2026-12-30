@@ -93,8 +93,9 @@
     button { cursor: pointer; }
     button:hover { border-color: var(--accent); }
     button.active { background: #152b3f; border-color: var(--accent); color: #bfe9ff; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
     button.primary { background: #0284c7; border-color: #0284c7; color: #fff; font-weight: 600; }
-    button.primary:hover { background: #0369a1; }
+    button.primary:hover:not(:disabled) { background: #0369a1; }
     button.danger { background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.45); color: #fca5a5; padding: 4px 10px; font-size: 12px; }
     button.danger:hover { background: rgba(239,68,68,.24); }
     button.ghost { background: rgba(148,163,184,.12); border-color: rgba(148,163,184,.35); color: var(--text); padding: 4px 10px; font-size: 12px; }
@@ -173,7 +174,6 @@
     </div>
     <div style="display:flex;gap:8px;align-items:center;">
       <select id="lang-select" aria-label="Language" style="padding:7px 10px;"></select>
-      <button id="clear-btn" class="ghost" style="padding:7px 12px;font-size:13px;" disabled>Limpar</button>
       <button id="toggle-new" class="primary">+ Nova Tarefa</button>
     </div>
   </header>
@@ -239,6 +239,10 @@
         <tbody id="tbody"></tbody>
       </table>
       <div id="empty" class="empty" style="display:none;">Nenhuma tarefa registrada ainda.</div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;margin-top:16px;">
+      <button id="clear-btn" class="primary" disabled>Limpar</button>
     </div>
   </main>
 
@@ -539,10 +543,7 @@
       }
       const clearable = Number(s.done || 0) + Number(s.failed || 0) + Number(s.cancelled || 0);
       const clearBtn = document.getElementById('clear-btn');
-      if (clearBtn) {
-        clearBtn.disabled = clearable === 0;
-        clearBtn.style.opacity = clearable === 0 ? '0.45' : '1';
-      }
+      if (clearBtn) clearBtn.disabled = clearable === 0;
     }
 
     function render() {
