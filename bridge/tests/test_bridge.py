@@ -1589,11 +1589,11 @@ class TestRound6Fixes(unittest.TestCase):
         self.assertNotIn("BEGIN RSA PRIVATE KEY", out)
         self.assertIn("[REDACTED]", out)
 
-        filt = server._SecretRedactingFilter()
+        fmt = server._SecretRedactingFormatter("%(asctime)s [%(levelname)s] %(message)s")
         rec = logging.LogRecord("test", logging.ERROR, "", 1, "failed with %s", (jwt,), None)
-        self.assertTrue(filt.filter(rec))
-        self.assertNotIn("eyJhbGciOi", rec.getMessage())
-        self.assertIn("[REDACTED]", rec.getMessage())
+        rendered = fmt.format(rec)
+        self.assertNotIn("eyJhbGciOi", rendered)
+        self.assertIn("[REDACTED]", rendered)
 
     def test_attach_request_task_link_saved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1604,6 +1604,95 @@ class TestRound6Fixes(unittest.TestCase):
             rec = store.get_request_record("req-link-1")
             self.assertIsNotNone(rec)
             self.assertEqual(rec["taskId"], 42)
+
+
+class TestRound7Fixes(unittest.TestCase):
+    def test_traceback_redaction_for_log_exception(self) -> None:
+        import logging, sys
+        jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
+        fmt = server._SecretRedactingFormatter("%(levelname)s %(message)s")
+        try:
+            raise RuntimeError(f"boom jwt={jwt} pem={pem}")
+        except RuntimeError:
+            rec = logging.LogRecord("test", logging.ERROR, "", 1, "Agent op failed", (), sys.exc_info())
+        rendered = fmt.format(rec)
+        self.assertNotIn("eyJhbGciOi", rendered)
+        self.assertNotIn("BEGIN RSA PRIVATE KEY", rendered)
+        self.assertIn("[REDACTED]", rendered)
+
+    def test_start_create_applies_default_profile_and_recovers_inflight_alexa(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            sched_calls = []
+
+            class SpyScheduler:
+                def submit(self, task_id, project, runner):
+                    sched_calls.append(task_id)
+                    return True
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(server, "TASK_STORE", store), patch.object(
+                    server, "TASK_SCHEDULER", SpyScheduler()
+                ), patch.object(server, "VERIFY_ALEXA_SIGNATURE", False), patch.object(
+                    server, "REQUIRE_ALEXA_SKILL_ID", False
+                ), patch.object(server, "ALEXA_SKILL_ID", ""), patch.object(
+                    server, "ALEXA_DEFAULT_PERMISSION_PROFILE", "manual_approval"
+                ), patch.object(server, "NOTIFY_SECRET", ""):
+                    # 1. Alexa CreateProjectIntent with ALEXA_DEFAULT_PERMISSION_PROFILE=manual_approval
+                    payload = json.dumps({
+                        "request": {
+                            "type": "IntentRequest",
+                            "locale": "pt-BR",
+                            "requestId": "req-create-ma-1",
+                            "intent": {"name": "CreateProjectIntent", "slots": {"command": {"value": "novo-app"}}},
+                        }
+                    }).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/alexa", data=payload,
+                        headers={"Content-Type": "application/json"}, method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                    t1 = store.get_task(1)
+                    self.assertEqual(t1["permissionProfile"], "manual_approval")
+                    self.assertEqual(t1["errorClass"], "awaiting_approval")
+                    self.assertEqual(sched_calls, [], "manual_approval create task MUST NOT auto-submit")
+
+                    # 2. Simulate crash after attach_request_task() (status stays 'processing' with task_id linked)
+                    t_rec = store.create_task(backend="dsh", project="Arena", task_text="in-flight")
+                    store.claim_request_id("req-crash-1", ttl_seconds=60)
+                    store.attach_request_task("req-crash-1", t_rec["id"])
+                    payload_rec = json.dumps({
+                        "request": {"type": "LaunchRequest", "locale": "pt-BR", "requestId": "req-crash-1"}
+                    }).encode("utf-8")
+                    req_rec = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/alexa", data=payload_rec,
+                        headers={"Content-Type": "application/json"}, method="POST",
+                    )
+                    with urllib.request.urlopen(req_rec, timeout=5) as resp_rec:
+                        self.assertEqual(resp_rec.status, 200)
+                        body_rec = json.loads(resp_rec.read().decode("utf-8"))
+                    self.assertIn(f"Tarefa {t_rec['id']}", body_rec["response"]["outputSpeech"]["text"])
+
+                    # 3. Retry 404 does NOT trap Idempotency-Key in_flight
+                    req_404 = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/999/retry",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json", "Idempotency-Key": "free-key"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req_404, timeout=5)
+                    self.assertEqual(ctx.exception.code, 404)
+                    self.assertIsNone(store.get_request_record("retry:999:free-key"))
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
 
 if __name__ == "__main__":

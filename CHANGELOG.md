@@ -2,6 +2,16 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.7.3 Profile Consistency, Crash Recovery & Traceback Redaction (Round 7 Fixes)
+
+### P1 Fixes
+- **Unified `_start_create()` with `ALEXA_DEFAULT_PERMISSION_PROFILE`:** Alexa project creation now inherits and enforces the configured default profile (`restricted` or `manual_approval`) just like `_start_task()`, holding `manual_approval` creations in `queued / awaiting_approval` and dispatching `dispatch_create_project()` upon approval.
+- **In-flight Alexa `requestId` recovery via `get_request_record()`:** when a retried request finds `status='processing'` with an already-attached `task_id`, the handler synthesizes and caches the `200` status response for that task instead of rejecting with `400` or creating a duplicate.
+
+### P2 Fixes
+- **Traceback redaction (`_SecretRedactingFormatter`):** redacts the entire formatted log string — including `exc_info` tracebacks from `log.exception()` — across console and `server.log` handlers.
+- **Validate retry target before claiming `Idempotency-Key`:** `POST /tasks/<id>/retry` now returns `404`/`409` *before* claiming the idempotency key so transient errors never leave the key stuck in `in_flight`.
+
 ## 2026-12-30 — v1.7.2 Legacy PID Safety, Log Redaction & Idempotency Links (Round 6 Fixes)
 
 ### Safety & Reliability

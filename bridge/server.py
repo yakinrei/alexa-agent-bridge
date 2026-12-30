@@ -65,32 +65,20 @@ from i18n import (
     t,
 )
 
-class _SecretRedactingFilter(logging.Filter):
-    """Redact known API key/JWT/PEM patterns from every emitted log record."""
+class _SecretRedactingFormatter(logging.Formatter):
+    """Redact known API keys, JWTs, PEM blocks, and Bearer tokens across message AND tracebacks."""
 
-    def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            rendered = record.getMessage()
-            redacted = redact_secrets(rendered)
-            if redacted != rendered:
-                record.msg = redacted
-                record.args = ()
-        except Exception:
-            pass
-        return True
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_secrets(super().format(record))
 
 
 SERVER_LOG_FILE = BASE_DIR / "server.log"
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler(SERVER_LOG_FILE, encoding="utf-8"),
-    ],
-)
-for _h in logging.getLogger().handlers:
-    _h.addFilter(_SecretRedactingFilter())
+_log_fmt = _SecretRedactingFormatter("%(asctime)s [%(levelname)s] %(message)s")
+_stream_h = logging.StreamHandler()
+_file_h = logging.FileHandler(SERVER_LOG_FILE, encoding="utf-8")
+_stream_h.setFormatter(_log_fmt)
+_file_h.setFormatter(_log_fmt)
+logging.basicConfig(level=logging.INFO, handlers=[_stream_h, _file_h])
 log = logging.getLogger("alexa_bridge")
 
 
@@ -591,7 +579,7 @@ NON_RETRYABLE_ERROR_CLASSES = frozenset({"sandbox", "cancelled", "config"})
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.7.2"
+    server_version = "AlexaAgentBridge/1.7.3"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
@@ -675,7 +663,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.7.2",
+                    "version": "1.7.3",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -900,11 +888,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
         be_override = orig_backend if orig_backend in BACKEND_CLASSES and orig_backend != DEFAULT_BACKEND else ""
         origin = str(approved.get("origin") or "api")
         _, loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
-        TASK_SCHEDULER.submit(
-            task_id,
-            project_name,
-            lambda: dispatch_task(project_name, task_text, loc, be_override, task_id, origin),
-        )
+        if origin.endswith(":create"):
+            TASK_SCHEDULER.submit(
+                task_id,
+                project_name,
+                lambda: dispatch_create_project(project_name, task_text, loc, be_override, task_id, origin),
+            )
+        else:
+            TASK_SCHEDULER.submit(
+                task_id,
+                project_name,
+                lambda: dispatch_task(project_name, task_text, loc, be_override, task_id, origin),
+            )
         self._send_json(200, {"ok": True, "task": approved})
 
     def _handle_update_settings_api(self, data: dict[str, Any]) -> None:
@@ -967,6 +962,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if not self._authorized_notify():
             self._send_json(403, {"error": "Forbidden"})
             return
+        # Validate task existence/state BEFORE claiming Idempotency-Key so 404/409 never trap the key in_flight.
+        orig = TASK_STORE.get_task(task_id)
+        if not orig:
+            self._send_json(404, {"error": "Task not found"})
+            return
+        if orig.get("status") in ("queued", "running"):
+            self._send_json(409, {"error": "Task is already active."})
+            return
         idem_key = str(self.headers.get("Idempotency-Key") or "").strip()
         scoped_key = f"retry:{task_id}:{idem_key}" if idem_key else ""
         if scoped_key:
@@ -979,13 +982,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if claim_state == "in_flight":
                 self._send_json(409, {"error": "Duplicate retry request."})
                 return
-        orig = TASK_STORE.get_task(task_id)
-        if not orig:
-            self._send_json(404, {"error": "Task not found"})
-            return
-        if orig.get("status") in ("queued", "running"):
-            self._send_json(409, {"error": "Task is already active."})
-            return
         project_name = str(orig.get("project") or "").strip()
         task_text = str(orig.get("task") or "").strip()
         orig_backend = str(orig.get("backend") or "").strip().lower()
@@ -1055,19 +1051,29 @@ class BridgeHandler(BaseHTTPRequestHandler):
         locale_data: dict[str, Any],
         backend_override: str = "",
         origin: str = "alexa",
+        permission_profile: str = "",
     ) -> int:
+        default_prof = ALEXA_DEFAULT_PERMISSION_PROFILE if origin.startswith("alexa") else "trusted"
+        profile = normalize_permission_profile(permission_profile or default_prof)
+        task_origin = f"{origin}:create" if not origin.endswith(":create") else origin
         created = TASK_STORE.create_task(
             backend=backend_override or DEFAULT_BACKEND,
             project=project_name,
             task_text=task_text or "(create project)",
-            origin=origin,
+            origin=task_origin,
+            permission_profile=profile,
         )
         task_id = int(created["id"])
-        TASK_SCHEDULER.submit(
-            task_id,
-            project_name,
-            lambda: dispatch_create_project(project_name, task_text, locale_data, backend_override, task_id, origin),
-        )
+        active_rid = getattr(self, "_active_alexa_req_id", "")
+        if origin.startswith("alexa") and active_rid:
+            TASK_STORE.attach_request_task(active_rid, task_id)
+        # Enforce the same manual_approval gate as _start_task() on project creation too.
+        if profile != "manual_approval":
+            TASK_SCHEDULER.submit(
+                task_id,
+                project_name,
+                lambda: dispatch_create_project(project_name, task_text, locale_data, backend_override, task_id, task_origin),
+            )
         return task_id
 
     def _starting_speech(
@@ -1111,6 +1117,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(200, json.loads(cached_json))
                 return
             if claim_state == "in_flight":
+                rec = TASK_STORE.get_request_record(req_id)
+                if rec and rec.get("taskId") is not None:
+                    linked = TASK_STORE.get_task(int(rec["taskId"]))
+                    if linked:
+                        _, rec_loc = load_locale(req.get("locale"), BRIDGE_LOCALE)
+                        rec_card = str(rec_loc.get("card_title", "Alexa Agent Bridge"))
+                        rec_speech = self._format_status_speech(linked, rec_loc)
+                        rec_body = build_alexa_response(rec_speech, end_session=True, card_title=rec_card)
+                        TASK_STORE.store_request_response(req_id, rec_body, ttl_seconds=300.0)
+                        log.info("Recovered in-flight Alexa requestId=%s -> task_id=%s", req_id, linked["id"])
+                        self._send_json(200, rec_body)
+                        return
                 log.warning("Rejected duplicate in-flight Alexa requestId=%s", req_id)
                 self._send_json(400, {"error": "Duplicate Alexa requestId"})
                 return
@@ -1600,7 +1618,7 @@ def main() -> None:
         projects = _list_all_projects(backend)
         server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
         log.info(
-            "Alexa Agent Bridge v1.7.2 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
+            "Alexa Agent Bridge v1.7.3 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
             HOST,
             PORT,
             backend.name,
