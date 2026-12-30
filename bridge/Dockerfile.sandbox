@@ -15,9 +15,10 @@ RUN apt-get update \
 # Uncomment the CLI agent(s) you want available inside the sandbox:
 # RUN npm install -g @anthropic-ai/claude-code @openai/codex
 
-# Run as a non-root user with writable home inside /tmp when rootfs is --read-only
+# Run as non-root user ('node', UID 1000) with writable home inside /tmp when rootfs is --read-only
 ENV HOME=/tmp/agent-home \
     NPM_CONFIG_CACHE=/tmp/npm-cache \
     PYTHONIOENCODING=utf-8
 
 WORKDIR /workspace
+USER node

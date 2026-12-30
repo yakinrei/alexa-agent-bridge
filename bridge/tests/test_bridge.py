@@ -1192,5 +1192,101 @@ class TestV16Reliability(unittest.TestCase):
                 httpd.server_close()
 
 
+class TestRound3Hardening(unittest.TestCase):
+    def test_version_metadata_in_sync(self) -> None:
+        import re
+        repo_root = BRIDGE_DIR.parent
+        plugin_ver = json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"]
+        self.assertEqual(server.BridgeHandler.server_version, f"AlexaAgentBridge/{plugin_ver}")
+        changelog_head = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+        top_heading = next(line for line in changelog_head if line.startswith("## "))
+        self.assertIn(f"v{plugin_ver}", top_heading)
+
+    def test_dockerfile_sandbox_uses_non_root_user(self) -> None:
+        df = (BRIDGE_DIR / "Dockerfile.sandbox").read_text(encoding="utf-8")
+        user_lines = [ln.strip() for ln in df.splitlines() if ln.strip().upper().startswith("USER ")]
+        self.assertTrue(user_lines, "Dockerfile.sandbox must declare a non-root USER")
+        self.assertNotEqual(user_lines[-1].split()[1].lower(), "root")
+
+    def test_tts_provider_interface(self) -> None:
+        from tts import DEFAULT_TTS_PROVIDERS, TTSProvider
+        for name in ("alexa_remote", "voicemonkey", "windows_tts"):
+            self.assertIn(name, DEFAULT_TTS_PROVIDERS)
+            self.assertIsInstance(DEFAULT_TTS_PROVIDERS[name], TTSProvider)
+
+    def test_health_minimized_through_proxy_and_manual_approval_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            sched = server.TaskScheduler(max_concurrent=1)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(server, "TASK_STORE", store), patch.object(
+                    server, "TASK_SCHEDULER", sched
+                ), patch.object(server, "NOTIFY_SECRET", ""), patch.object(
+                    server, "dispatch_task"
+                ):
+                    # Public/proxied /health returns ONLY {"ok": true}
+                    req_pub = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/health",
+                        headers={"Tailscale-Funnel-Request": "?1"},
+                    )
+                    with urllib.request.urlopen(req_pub, timeout=5) as resp:
+                        pub_health = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(pub_health, {"ok": True})
+
+                    # Local /health includes full diagnostics & matching version
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+                        loc_health = json.loads(resp.read().decode("utf-8"))
+                    self.assertIn("projects_mapped", loc_health)
+                    plugin_ver = json.loads((BRIDGE_DIR.parent / "plugin.json").read_text(encoding="utf-8"))["version"]
+                    self.assertEqual(loc_health["version"], plugin_ver)
+
+                    # manual_approval task stays queued and NOT scheduled until approved
+                    req_create = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks",
+                        data=json.dumps({
+                            "project": "Arena",
+                            "task": "sensitive op",
+                            "permissionProfile": "manual_approval",
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_create, timeout=5) as resp:
+                        created = json.loads(resp.read().decode("utf-8"))
+                    tid = created["taskId"]
+                    self.assertEqual(created["task"]["permissionProfile"], "manual_approval")
+                    self.assertEqual(created["task"]["errorClass"], "awaiting_approval")
+                    self.assertEqual(store.get_queued_tasks(), [])
+
+                    # Proxied /approve MUST return 403
+                    req_app_pub = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/{tid}/approve",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json", "Tailscale-Funnel-Request": "?1"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req_app_pub, timeout=5)
+                    self.assertEqual(ctx.exception.code, 403)
+
+                    # Local /approve releases the task
+                    req_app = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/tasks/{tid}/approve",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_app, timeout=5) as resp:
+                        approved = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(approved["task"]["errorClass"], "")
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

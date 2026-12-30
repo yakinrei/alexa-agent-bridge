@@ -50,7 +50,14 @@ ALLOWED_CONTAINER_ENV_KEYS = frozenset({
 })
 
 VALID_SANDBOX_MODES = ("host", "docker")
+VALID_PERMISSION_PROFILES = ("trusted", "restricted", "manual_approval")
 DEFAULT_DOCKER_IMAGE = "python:3.12-slim"
+
+
+def normalize_permission_profile(value: str | None) -> str:
+    """Normalize a task permission profile name, defaulting to 'trusted'."""
+    norm = (value or "trusted").strip().lower().replace("-", "_")
+    return norm if norm in VALID_PERMISSION_PROFILES else "trusted"
 
 _cfg_lock = threading.Lock()
 _runtime_sandbox_mode: str = (os.environ.get("SANDBOX_MODE", "host").strip().lower() or "host")

@@ -2,6 +2,18 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.6.1 Round 3 Security & Maintenance Hardening
+
+### Security & Hardening
+- **Minimal public `GET /health`:** proxied/unauthenticated requests now return only `{"ok": true}` (preventing public exposure of `projects_mapped`, `tasks_stats`, `backend`, or `sandbox_mode` over Tailscale Funnel). Full diagnostics remain available on loopback / `NOTIFY_SECRET`.
+- **Non-root `USER node` in `bridge/Dockerfile.sandbox`:** ensures built sandbox containers never run as `root` even when `--user` is omitted.
+- **Task permission profiles (`trusted`, `restricted`, `manual_approval`):** stored in SQLite (`permission_profile` with automatic `ALTER TABLE` migration). `manual_approval` tasks stay held in `queued` (`error_class='awaiting_approval'`) until approved via `POST /tasks/<id>/approve` (loopback/`NOTIFY_SECRET` only) or the **Approve** button in `/ui`.
+
+### Architecture & Hygiene
+- **Formal `TTSProvider` interface (`bridge/tts.py`):** extracted `AlexaRemoteTTSProvider`, `VoiceMonkeyTTSProvider`, and `WindowsTTSProvider` behind a common ABC.
+- **Updated stale `server.py` header docstring** (local `alexa-remote2` instead of legacy Voice Monkey-only wording).
+- **Automated version-sync & Round 3 test suite (`TestRound3Hardening`):** enforces matching versions across `plugin.json`, `server.py`, and `CHANGELOG.md`.
+
 ## 2026-12-30 — v1.6 Reliability, Modularity & Live Docker Verification
 
 ### Reliability & Safety

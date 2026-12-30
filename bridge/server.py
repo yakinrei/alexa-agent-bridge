@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Multi-agent, multilingual Alexa webhook bridge (zero external dependencies, Python 3.10+).
+"""Multi-agent, multilingual Alexa bridge (Python 3.10+, optional cryptography).
 
-Connects an Amazon Alexa Custom Skill -> Voice Monkey TTS ->
-Antigravity | DeepSeek Harness (dsh) | Claude Code | OpenAI Codex CLI.
+Connects an Amazon Alexa Custom Skill -> local alexa-remote2 TTS (or optional
+Voice Monkey / Windows TTS) -> Antigravity | DeepSeek Harness (dsh) | Claude Code | OpenAI Codex CLI,
+with SQLite persistence, SSE monitoring UI, concurrency control, and optional hardened Docker sandbox.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from alexa_security import AlexaVerificationError, HAS_CRYPTOGRAPHY, verify_alex
 from backends import BACKEND_CLASSES, get_backend
 from backends.base import AgentBackend, create_project_folder
 from instance_lock import InstanceLock, InstanceLockError
-from sandbox import classify_error, get_docker_status, get_sandbox_config, set_sandbox_config
+from sandbox import classify_error, get_docker_status, get_sandbox_config, normalize_permission_profile, set_sandbox_config
 from task_store import EventBus, TaskScheduler, TaskStore
 from tts import is_within_quiet_hours, speak_text as _speak_text
 from i18n import (
@@ -544,7 +545,7 @@ NON_RETRYABLE_ERROR_CLASSES = frozenset({"sandbox", "cancelled", "config"})
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.6"
+    server_version = "AlexaAgentBridge/1.6.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
@@ -607,6 +608,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed_url.query)
 
         if route == "/health":
+            # Public/proxied callers receive minimal liveness info only; full diagnostics
+            # require loopback or NOTIFY_SECRET so project names and internals stay private.
+            if not self._authorized_notify():
+                self._send_json(200, {"ok": True})
+                return
             active = get_backend(DEFAULT_BACKEND)
             projects = _list_all_projects(active)
             shared = load_shared_notifier_config()
@@ -614,7 +620,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.6.0",
+                    "version": "1.6.1",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -779,6 +785,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if m_retry:
             self._handle_retry_task_api(int(m_retry.group(1)))
             return
+        m_approve = re.match(r"^/tasks/(\d+)/approve$", route)
+        if m_approve:
+            self._handle_approve_task_api(int(m_approve.group(1)))
+            return
         self._send_json(404, {"error": "Not found"})
 
     def _handle_create_task_api(self, data: dict[str, Any]) -> None:
@@ -794,9 +804,42 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if backend_override and backend_override not in BACKEND_CLASSES:
             self._send_json(400, {"error": f"Unsupported backend: {backend_override}"})
             return
+        permission_profile = normalize_permission_profile(str(data.get("permissionProfile") or "trusted"))
         _, loc = load_locale(data.get("locale"), BRIDGE_LOCALE)
-        task_id = self._start_task(project_name, task_text, loc, backend_override=backend_override, origin="api")
+        task_id = self._start_task(
+            project_name,
+            task_text,
+            loc,
+            backend_override=backend_override,
+            origin="api",
+            permission_profile=permission_profile,
+        )
         self._send_json(202, {"ok": True, "taskId": task_id, "task": TASK_STORE.get_task(task_id)})
+
+    def _handle_approve_task_api(self, task_id: int) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        existing = TASK_STORE.get_task(task_id)
+        if not existing:
+            self._send_json(404, {"error": "Task not found"})
+            return
+        if existing.get("status") != "queued" or existing.get("errorClass") != "awaiting_approval":
+            self._send_json(200, {"ok": True, "task": existing})
+            return
+        approved = TASK_STORE.approve_task(task_id)
+        project_name = str(existing.get("project") or "")
+        task_text = str(existing.get("task") or "")
+        orig_backend = str(existing.get("backend") or "").strip().lower()
+        be_override = orig_backend if orig_backend in BACKEND_CLASSES and orig_backend != DEFAULT_BACKEND else ""
+        origin = str(existing.get("origin") or "api")
+        _, loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
+        TASK_SCHEDULER.submit(
+            task_id,
+            project_name,
+            lambda: dispatch_task(project_name, task_text, loc, be_override, task_id, origin),
+        )
+        self._send_json(200, {"ok": True, "task": approved})
 
     def _handle_update_settings_api(self, data: dict[str, Any]) -> None:
         if not self._authorized_notify():
@@ -890,19 +933,24 @@ class BridgeHandler(BaseHTTPRequestHandler):
         locale_data: dict[str, Any],
         backend_override: str = "",
         origin: str = "alexa",
+        permission_profile: str = "trusted",
     ) -> int:
+        profile = normalize_permission_profile(permission_profile)
         created = TASK_STORE.create_task(
             backend=backend_override or DEFAULT_BACKEND,
             project=project_name,
             task_text=task_text,
             origin=origin,
+            permission_profile=profile,
         )
         task_id = int(created["id"])
-        TASK_SCHEDULER.submit(
-            task_id,
-            project_name,
-            lambda: dispatch_task(project_name, task_text, locale_data, backend_override, task_id, origin),
-        )
+        # Hold manual_approval tasks in queued until explicitly approved via POST /tasks/<id>/approve.
+        if profile != "manual_approval":
+            TASK_SCHEDULER.submit(
+                task_id,
+                project_name,
+                lambda: dispatch_task(project_name, task_text, locale_data, backend_override, task_id, origin),
+            )
         return task_id
 
     def _start_create(
@@ -1445,7 +1493,7 @@ def main() -> None:
         projects = _list_all_projects(backend)
         server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
         log.info(
-            "Alexa Agent Bridge v1.6 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
+            "Alexa Agent Bridge v1.6.1 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
             HOST,
             PORT,
             backend.name,

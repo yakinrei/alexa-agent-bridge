@@ -14,10 +14,21 @@ import re
 import subprocess
 import urllib.error
 import urllib.request
+from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable
 
 log = logging.getLogger("alexa_bridge.tts")
+
+
+class TTSProvider(ABC):
+    """Formal interface for outbound voice notification providers."""
+
+    name: str = "base"
+
+    @abstractmethod
+    def speak(self, clean_text: str, settings: dict[str, Any]) -> bool:
+        """Deliver a single announcement; return True on success."""
 
 
 def http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 15.0) -> dict[str, Any]:
@@ -179,12 +190,41 @@ def send_via_voicemonkey_http(clean_text: str, settings: dict[str, Any]) -> bool
         return False
 
 
+class AlexaRemoteTTSProvider(TTSProvider):
+    name = "alexa_remote"
+
+    def speak(self, clean_text: str, settings: dict[str, Any]) -> bool:
+        return send_via_alexa_remote(clean_text, settings)
+
+
+class VoiceMonkeyTTSProvider(TTSProvider):
+    name = "voicemonkey"
+
+    def speak(self, clean_text: str, settings: dict[str, Any]) -> bool:
+        return send_via_voicemonkey_http(clean_text, settings)
+
+
+class WindowsTTSProvider(TTSProvider):
+    name = "windows_tts"
+
+    def speak(self, clean_text: str, settings: dict[str, Any]) -> bool:
+        return send_via_windows_tts(clean_text)
+
+
+DEFAULT_TTS_PROVIDERS: dict[str, TTSProvider] = {
+    "alexa_remote": AlexaRemoteTTSProvider(),
+    "voicemonkey": VoiceMonkeyTTSProvider(),
+    "windows_tts": WindowsTTSProvider(),
+}
+
+
 def speak_text(
     text: str,
     *,
     base_dir: Path,
     load_shared_config: Callable[[], dict[str, Any]],
     force: bool = False,
+    providers: dict[str, TTSProvider] | None = None,
 ) -> bool:
     """Dispatch a TTS announcement using the configured local/unlimited or cloud provider."""
     clean_text = " ".join(text.strip().split())
@@ -214,11 +254,9 @@ def speak_text(
     if settings["fallback_windows"] and "windows_tts" not in order:
         order.append("windows_tts")
 
+    registry = providers if providers is not None else DEFAULT_TTS_PROVIDERS
     for target in order:
-        if target == "alexa_remote" and send_via_alexa_remote(clean_text, settings):
-            return True
-        if target == "voicemonkey" and send_via_voicemonkey_http(clean_text, settings):
-            return True
-        if target == "windows_tts" and send_via_windows_tts(clean_text):
+        impl = registry.get(target)
+        if impl and impl.speak(clean_text, settings):
             return True
     return False

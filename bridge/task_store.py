@@ -227,6 +227,7 @@ class TaskStore:
                         error_class TEXT NOT NULL DEFAULT '',
                         error_message TEXT NOT NULL DEFAULT '',
                         output_log TEXT NOT NULL DEFAULT '',
+                        permission_profile TEXT NOT NULL DEFAULT 'trusted',
                         pid INTEGER,
                         cancel_requested INTEGER NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL,
@@ -240,6 +241,8 @@ class TaskStore:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(tasks)").fetchall()}
                 if "output_log" not in cols:
                     con.execute("ALTER TABLE tasks ADD COLUMN output_log TEXT NOT NULL DEFAULT ''")
+                if "permission_profile" not in cols:
+                    con.execute("ALTER TABLE tasks ADD COLUMN permission_profile TEXT NOT NULL DEFAULT 'trusted'")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_norm, id DESC)")
                 con.execute(
@@ -272,6 +275,7 @@ class TaskStore:
             "errorClass": row["error_class"],
             "errorMessage": row["error_message"],
             "hasLog": bool(out_log),
+            "permissionProfile": row["permission_profile"] if "permission_profile" in row.keys() else "trusted",
             "pid": row["pid"],
             "cancelRequested": bool(row["cancel_requested"]),
             "createdAt": row["created_at"],
@@ -295,18 +299,22 @@ class TaskStore:
         task_text: str,
         origin: str = "alexa",
         tag_id: str = "",
+        permission_profile: str = "trusted",
     ) -> dict[str, Any]:
         now = _utc_now_iso()
         proj_norm = normalize_key(project)
+        profile = permission_profile if permission_profile in ("trusted", "restricted", "manual_approval") else "trusted"
+        err_cls = "awaiting_approval" if profile == "manual_approval" else ""
+        err_msg = "Awaiting manual approval before execution." if profile == "manual_approval" else ""
         with self._lock:
             con = self._connect()
             try:
                 cur = con.execute(
                     """
-                    INSERT INTO tasks (tag_id, origin, backend, project, project_norm, task_text, status, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+                    INSERT INTO tasks (tag_id, origin, backend, project, project_norm, task_text, status, error_class, error_message, permission_profile, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
                     """,
-                    (tag_id, origin, backend, project, proj_norm, task_text, now, now),
+                    (tag_id, origin, backend, project, proj_norm, task_text, err_cls, err_msg, profile, now, now),
                 )
                 task_id = int(cur.lastrowid)
                 con.commit()
@@ -506,12 +514,36 @@ class TaskStore:
         interrupted, _alive = self.reconcile_on_boot()
         return interrupted
 
-    def get_queued_tasks(self) -> list[dict[str, Any]]:
-        """Return queued tasks oldest-first so the scheduler can recover them after restart."""
+    def approve_task(self, task_id: int) -> dict[str, Any] | None:
+        """Clear the manual_approval gate on a queued task so the scheduler can execute it."""
+        now = _utc_now_iso()
         with self._lock:
             con = self._connect()
             try:
-                rows = con.execute("SELECT * FROM tasks WHERE status='queued' ORDER BY id ASC").fetchall()
+                row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+                if row is None:
+                    return None
+                if row["status"] != "queued" or row["error_class"] != "awaiting_approval":
+                    return self._row_to_dict(row)
+                con.execute(
+                    "UPDATE tasks SET error_class='', error_message='', updated_at=? WHERE id=?",
+                    (now, task_id),
+                )
+                con.commit()
+                task = self._row_to_dict(con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+            finally:
+                con.close()
+        self._emit("task.updated", task)
+        return task
+
+    def get_queued_tasks(self) -> list[dict[str, Any]]:
+        """Return approved queued tasks oldest-first so the scheduler can recover them after restart."""
+        with self._lock:
+            con = self._connect()
+            try:
+                rows = con.execute(
+                    "SELECT * FROM tasks WHERE status='queued' AND error_class != 'awaiting_approval' ORDER BY id ASC"
+                ).fetchall()
                 return [d for d in (self._row_to_dict(r) for r in rows) if d is not None]
             finally:
                 con.close()
