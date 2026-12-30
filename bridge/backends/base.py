@@ -17,7 +17,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from i18n import normalize_key
-from sandbox import build_sanitized_env, classify_error, validate_project_cwd
+from sandbox import (
+    SandboxViolationError,
+    build_sanitized_env,
+    classify_error,
+    get_docker_status,
+    get_sandbox_config,
+    validate_project_cwd,
+    wrap_command_for_docker,
+)
 
 log = logging.getLogger("alexa_bridge.backends")
 
@@ -192,6 +200,15 @@ def run_cli_command(
     """Run a non-interactive CLI agent via Popen with sandbox checks, heartbeat, and real cancel."""
     safe_cwd = validate_project_cwd(cwd, allowed_base_dir=allowed_base_dir)
     env = build_sanitized_env(extra_env)
+    sandbox_cfg = get_sandbox_config()
+    eff_cmd = cmd
+    if sandbox_cfg["mode"] == "docker":
+        docker_status = get_docker_status()
+        if not docker_status["running"]:
+            raise SandboxViolationError(
+                "Docker sandbox is enabled, but Docker Desktop is not running. Start Docker Desktop or switch back to Host mode in /ui."
+            )
+        eff_cmd = wrap_command_for_docker(cmd, safe_cwd, env, image=sandbox_cfg["dockerImage"])
 
     popen_kwargs: dict[str, Any] = {
         "cwd": safe_cwd,
@@ -209,7 +226,7 @@ def run_cli_command(
     else:
         popen_kwargs["start_new_session"] = True
 
-    proc = subprocess.Popen(cmd, **popen_kwargs)
+    proc = subprocess.Popen(eff_cmd, **popen_kwargs)
     if on_start:
         try:
             on_start(int(proc.pid))

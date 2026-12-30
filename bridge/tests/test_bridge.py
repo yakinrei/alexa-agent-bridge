@@ -686,6 +686,85 @@ class TestAlexaEndToEndAndConcurrency(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
 
+    def test_optional_docker_sandbox_wrapping_and_settings_api(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "arena"
+            proj.mkdir()
+            with patch("shutil.which", return_value="/usr/bin/docker"):
+                wrapped = sandbox.wrap_command_for_docker(
+                    ["C:\\Users\\demo\\claude.exe", "-p", "hi"],
+                    str(proj),
+                    {
+                        "OPENAI_API_KEY": "sk-keep",
+                        "NOTIFY_SECRET": "drop-me",
+                        "VOICEMONKEY_TOKEN": "drop-me-too",
+                    },
+                    image="python:3.12-slim",
+                )
+            self.assertEqual(wrapped[0], "/usr/bin/docker")
+            self.assertIn("--rm", wrapped)
+            self.assertIn(f"{proj}:/workspace", wrapped)
+            self.assertIn("OPENAI_API_KEY", wrapped)
+            self.assertNotIn("sk-keep", wrapped)
+            self.assertNotIn("NOTIFY_SECRET", wrapped)
+            self.assertNotIn("VOICEMONKEY_TOKEN", wrapped)
+            self.assertEqual(wrapped[-3:], ["claude", "-p", "hi"])
+
+            cfg_path = Path(tmp) / "config.json"
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            orig_cfg = sandbox.get_sandbox_config()
+            try:
+                with patch.object(server, "BRIDGE_CONFIG_PATH", cfg_path), patch.object(
+                    server, "NOTIFY_SECRET", ""
+                ), patch.object(
+                    server, "get_docker_status", return_value={"installed": True, "running": False, "version": ""}
+                ):
+                    # Proxied GET /settings MUST return 403
+                    req_proxy = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/settings",
+                        headers={"Tailscale-Funnel-Request": "?1"},
+                        method="GET",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req_proxy, timeout=5)
+                    self.assertEqual(ctx.exception.code, 403)
+
+                    # Switching to docker when daemon is stopped returns 409 and keeps host mode
+                    req_on = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/settings",
+                        data=json.dumps({"sandboxMode": "docker"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                        urllib.request.urlopen(req_on, timeout=5)
+                    self.assertEqual(ctx2.exception.code, 409)
+                    self.assertEqual(sandbox.get_sandbox_config()["mode"], "host")
+
+                with patch.object(server, "BRIDGE_CONFIG_PATH", cfg_path), patch.object(
+                    server, "NOTIFY_SECRET", ""
+                ), patch.object(
+                    server, "get_docker_status", return_value={"installed": True, "running": True, "version": "27.0"}
+                ):
+                    req_ok = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/settings",
+                        data=json.dumps({"sandboxMode": "docker"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_ok, timeout=5) as resp:
+                        body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(body["sandboxMode"], "docker")
+                    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["sandboxMode"], "docker")
+            finally:
+                sandbox.set_sandbox_config(mode=orig_cfg["mode"], docker_image=orig_cfg["dockerImage"])
+                httpd.shutdown()
+                httpd.server_close()
+
     def test_clear_finished_tasks_preserves_active_and_resets_id_sequence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_store = TaskStore(Path(tmp) / "tasks.db", EventBus())

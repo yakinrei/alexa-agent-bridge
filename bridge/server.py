@@ -33,7 +33,7 @@ if str(BASE_DIR) not in sys.path:
 from alexa_security import AlexaVerificationError, HAS_CRYPTOGRAPHY, verify_alexa_request
 from backends import BACKEND_CLASSES, get_backend
 from backends.base import AgentBackend, create_project_folder
-from sandbox import classify_error
+from sandbox import classify_error, get_docker_status, get_sandbox_config, set_sandbox_config
 from task_store import EventBus, TaskScheduler, TaskStore
 from i18n import (
     SUPPORTED_ALEXA_LOCALES,
@@ -136,6 +136,23 @@ def load_json_file(path: Path) -> dict[str, Any]:
     except (OSError, json.JSONDecodeError) as exc:
         log.warning("Could not parse %s: %s", path.name, exc)
         return {}
+
+
+def _save_json_file(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _load_initial_sandbox_config() -> None:
+    cfg = load_json_file(BRIDGE_CONFIG_PATH)
+    mode = str(cfg.get("sandboxMode") or os.environ.get("SANDBOX_MODE") or "host").strip().lower()
+    if mode not in ("host", "docker"):
+        mode = "host"
+    image = str(cfg.get("sandboxDockerImage") or os.environ.get("SANDBOX_DOCKER_IMAGE") or "python:3.12-slim").strip()
+    set_sandbox_config(mode=mode, docker_image=image or "python:3.12-slim")
+
+
+_load_initial_sandbox_config()
 
 
 def load_bridge_projects() -> dict[str, Any]:
@@ -813,6 +830,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "cryptography_available": HAS_CRYPTOGRAPHY,
                     "skill_id_configured": bool(ALEXA_SKILL_ID),
                     "sandbox_enabled": True,
+                    "sandbox_mode": get_sandbox_config()["mode"],
+                    "sandbox_docker_image": get_sandbox_config()["dockerImage"],
                     "max_concurrent_tasks": MAX_CONCURRENT_TASKS,
                     "active_tasks": TASK_SCHEDULER.active_count(),
                     "queued_tasks": TASK_SCHEDULER.queued_count(),
@@ -843,6 +862,25 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         if route == "/events":
             self._handle_sse_events()
+            return
+
+        if route == "/settings":
+            if not self._authorized_notify():
+                self._send_json(403, {"error": "Forbidden"})
+                return
+            sc = get_sandbox_config()
+            dk = get_docker_status()
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "sandboxMode": sc["mode"],
+                    "sandboxDockerImage": sc["dockerImage"],
+                    "dockerInstalled": dk["installed"],
+                    "dockerRunning": dk["running"],
+                    "dockerVersion": dk["version"],
+                },
+            )
             return
 
         if route == "/tasks":
@@ -933,6 +971,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if route == "/tasks/clear":
             self._handle_clear_tasks_api()
             return
+        if route == "/settings":
+            self._handle_update_settings_api(data)
+            return
         m_cancel = re.match(r"^/tasks/(\d+)/cancel$", route)
         if m_cancel:
             self._handle_cancel_task_api(int(m_cancel.group(1)))
@@ -955,6 +996,48 @@ class BridgeHandler(BaseHTTPRequestHandler):
         _, loc = load_locale(data.get("locale"), BRIDGE_LOCALE)
         task_id = self._start_task(project_name, task_text, loc, backend_override=backend_override, origin="api")
         self._send_json(202, {"ok": True, "taskId": task_id, "task": TASK_STORE.get_task(task_id)})
+
+    def _handle_update_settings_api(self, data: dict[str, Any]) -> None:
+        if not self._authorized_notify():
+            self._send_json(403, {"error": "Forbidden"})
+            return
+        req_mode = str(data.get("sandboxMode", "")).strip().lower()
+        req_image = data.get("sandboxDockerImage")
+        if req_mode and req_mode not in ("host", "docker"):
+            self._send_json(400, {"error": "sandboxMode must be 'host' or 'docker'."})
+            return
+
+        dk = get_docker_status()
+        if req_mode == "docker" and not dk["running"]:
+            self._send_json(
+                409,
+                {
+                    "ok": False,
+                    "error": "Docker Desktop is not running." if dk["installed"] else "Docker CLI is not installed.",
+                    "dockerInstalled": dk["installed"],
+                    "dockerRunning": False,
+                },
+            )
+            return
+
+        updated = set_sandbox_config(
+            mode=req_mode or None,
+            docker_image=str(req_image).strip() if req_image is not None and str(req_image).strip() else None,
+        )
+        cfg = load_json_file(BRIDGE_CONFIG_PATH)
+        cfg["sandboxMode"] = updated["mode"]
+        cfg["sandboxDockerImage"] = updated["dockerImage"]
+        _save_json_file(BRIDGE_CONFIG_PATH, cfg)
+
+        payload = {
+            "sandboxMode": updated["mode"],
+            "sandboxDockerImage": updated["dockerImage"],
+            "dockerInstalled": dk["installed"],
+            "dockerRunning": dk["running"],
+            "dockerVersion": dk["version"],
+        }
+        EVENT_BUS.publish("settings.updated", payload)
+        self._send_json(200, {"ok": True, **payload})
 
     def _handle_clear_tasks_api(self) -> None:
         if not self._authorized_notify():

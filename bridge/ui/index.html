@@ -171,8 +171,13 @@
     <div>
       <h1>Alexa Agent Bridge <span class="badge"><span id="sse-dot" class="dot"></span><span id="sse-label">Conectando…</span></span></h1>
       <div id="ui-subtitle" class="sub">Core em tempo real (SQLite + SSE) · Somente acesso local</div>
+      <div id="sandbox-warn" class="sub" style="display:none;color:#fcd34d;margin-top:4px;"></div>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <select id="sandbox-select" aria-label="Sandbox" style="padding:7px 10px;">
+        <option id="opt-sb-host" value="host">Sandbox: Host</option>
+        <option id="opt-sb-docker" value="docker">Sandbox: Docker</option>
+      </select>
       <select id="lang-select" aria-label="Language" style="padding:7px 10px;"></select>
       <button id="toggle-new" class="primary">+ Nova Tarefa</button>
     </div>
@@ -291,6 +296,7 @@
         empty: 'Nenhuma tarefa registrada ainda.',
         cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Ordem', errorWord: 'erro',
         clear: 'Limpar', clearConfirm: 'Limpar tarefas concluídas, falhas e canceladas? Tarefas rodando ou na fila serão mantidas.',
+        sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker desligado — abra o Docker Desktop para ativar o modo Docker.', sbDockerMissing: 'Docker não encontrado neste computador.',
         log: 'Log', logTitle: 'Log da tarefa', logEmpty: 'Nenhum log de execução capturado para esta tarefa.', close: 'Fechar', copy: 'Copiar', copied: 'Copiado!',
         all: 'Todas',
         kpis: { running: 'Em execução', queued: 'Na fila', done: 'Concluídas', failed: 'Falhas', cancelled: 'Canceladas', total: 'Total' },
@@ -309,6 +315,7 @@
         empty: 'No tasks recorded yet.',
         cancel: 'Cancel', cancelling: 'Cancelling…', orderPrefix: 'Task', errorWord: 'error',
         clear: 'Clear', clearConfirm: 'Clear done, failed, and cancelled tasks? Running and queued tasks will be kept.',
+        sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker is stopped — open Docker Desktop to enable Docker mode.', sbDockerMissing: 'Docker CLI was not found on this machine.',
         log: 'Log', logTitle: 'Task log', logEmpty: 'No execution log captured for this task.', close: 'Close', copy: 'Copy', copied: 'Copied!',
         all: 'All',
         kpis: { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', total: 'Total' },
@@ -327,6 +334,7 @@
         empty: 'Aún no hay tareas registradas.',
         cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Orden', errorWord: 'error',
         clear: 'Limpiar', clearConfirm: '¿Limpiar tareas completadas, fallidas y canceladas? Las que están ejecutando o en cola se mantendrán.',
+        sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker está apagado — abre Docker Desktop para activar el modo Docker.', sbDockerMissing: 'Docker no se encontró en este equipo.',
         log: 'Log', logTitle: 'Registro de tarea', logEmpty: 'No se capturó ningún registro de ejecución para esta tarea.', close: 'Cerrar', copy: 'Copiar', copied: '¡Copiado!',
         all: 'Todas',
         kpis: { running: 'En ejecución', queued: 'En cola', done: 'Completadas', failed: 'Fallidas', cancelled: 'Canceladas', total: 'Total' },
@@ -345,6 +353,7 @@
         empty: 'Aucune tâche enregistrée.',
         cancel: 'Annuler', cancelling: 'Annulation…', orderPrefix: 'Tâche', errorWord: 'erreur',
         clear: 'Effacer', clearConfirm: 'Supprimer les tâches terminées, échouées et annulées ? Les tâches en cours ou en file seront conservées.',
+        sbHost: 'Sandbox : Hôte', sbDocker: 'Sandbox : Docker', sbDockerOff: 'Docker est arrêté — ouvrez Docker Desktop pour activer le mode Docker.', sbDockerMissing: 'Docker introuvable sur cette machine.',
         log: 'Journal', logTitle: 'Journal de la tâche', logEmpty: 'Aucun journal capturé pour cette tâche.', close: 'Fermer', copy: 'Copier', copied: 'Copié !',
         all: 'Toutes',
         kpis: { running: 'En cours', queued: 'En file', done: 'Terminées', failed: 'Échouées', cancelled: 'Annulées', total: 'Total' },
@@ -363,6 +372,7 @@
         empty: 'Noch keine Aufgaben vorhanden.',
         cancel: 'Abbrechen', cancelling: 'Abbruch…', orderPrefix: 'Aufgabe', errorWord: 'Fehler',
         clear: 'Leeren', clearConfirm: 'Fertige, fehlgeschlagene und abgebrochene Aufgaben löschen? Laufende und wartende bleiben erhalten.',
+        sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker ist gestoppt — öffne Docker Desktop, um den Docker-Modus zu aktivieren.', sbDockerMissing: 'Docker wurde auf diesem Computer nicht gefunden.',
         log: 'Log', logTitle: 'Aufgaben-Log', logEmpty: 'Kein Ausführungs-Log für diese Aufgabe erfasst.', close: 'Schließen', copy: 'Kopieren', copied: 'Kopiert!',
         all: 'Alle',
         kpis: { running: 'Läuft', queued: 'Warteschlange', done: 'Fertig', failed: 'Fehler', cancelled: 'Abgebrochen', total: 'Gesamt' },
@@ -381,6 +391,7 @@
         empty: 'Nessuna attività registrata.',
         cancel: 'Annulla', cancelling: 'Annullamento…', orderPrefix: 'Attività', errorWord: 'errore',
         clear: 'Pulisci', clearConfirm: 'Rimuovere le attività completate, fallite e annullate? Quelle in corso o in coda saranno mantenute.',
+        sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker è fermo — apri Docker Desktop per attivare la modalità Docker.', sbDockerMissing: 'Docker non trovato su questo computer.',
         log: 'Log', logTitle: 'Log attività', logEmpty: 'Nessun log di esecuzione acquisito per questa attività.', close: 'Chiudi', copy: 'Copia', copied: 'Copiato!',
         all: 'Tutte',
         kpis: { running: 'In corso', queued: 'In coda', done: 'Completate', failed: 'Fallite', cancelled: 'Annullate', total: 'Totale' },
@@ -399,6 +410,7 @@
         empty: 'Nog geen taken vastgelegd.',
         cancel: 'Annuleren', cancelling: 'Annuleren…', orderPrefix: 'Taak', errorWord: 'fout',
         clear: 'Wissen', clearConfirm: 'Voltooide, mislukte en geannuleerde taken wissen? Actieve en wachtende taken blijven behouden.',
+        sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker staat uit — open Docker Desktop om Docker-modus te activeren.', sbDockerMissing: 'Docker is niet gevonden op deze computer.',
         log: 'Log', logTitle: 'Taaklog', logEmpty: 'Geen uitvoeringslog vastgelegd voor deze taak.', close: 'Sluiten', copy: 'Kopiëren', copied: 'Gekopieerd!',
         all: 'Alle',
         kpis: { running: 'Actief', queued: 'Wachtrij', done: 'Klaar', failed: 'Mislukt', cancelled: 'Geannuleerd', total: 'Totaal' },
@@ -417,6 +429,7 @@
         empty: 'まだタスクはありません。',
         cancel: 'キャンセル', cancelling: 'キャンセル中…', orderPrefix: '指示', errorWord: 'エラー',
         clear: '履歴をクリア', clearConfirm: '完了・失敗・キャンセル済みのタスクを削除しますか？実行中および待機中のタスクは保持されます。',
+        sbHost: 'サンドボックス: ホスト', sbDocker: 'サンドボックス: Docker', sbDockerOff: 'Docker が停止中です。Docker Desktop を起動してください。', sbDockerMissing: 'Docker が見つかりません。',
         log: 'ログ', logTitle: 'タスクログ', logEmpty: 'このタスクの実行ログはありません。', close: '閉じる', copy: 'コピー', copied: 'コピーしました',
         all: 'すべて',
         kpis: { running: '実行中', queued: '待機中', done: '完了', failed: '失敗', cancelled: 'キャンセル', total: '合計' },
@@ -435,6 +448,7 @@
         empty: 'अभी कोई कार्य दर्ज नहीं है।',
         cancel: 'रद्द करें', cancelling: 'रद्द हो रहा है…', orderPrefix: 'निर्देश', errorWord: 'त्रुटि',
         clear: 'साफ़ करें', clearConfirm: 'पूर्ण, विफल और रद्द किए गए कार्य हटाएँ? चल रहे और कतार में लगे कार्य सुरक्षित रहेंगे।',
+        sbHost: 'सैंडबॉक्स: होस्ट', sbDocker: 'सैंडबॉक्स: Docker', sbDockerOff: 'Docker बंद है — Docker मोड चालू करने के लिए Docker Desktop खोलें।', sbDockerMissing: 'इस कंप्यूटर पर Docker नहीं मिला।',
         log: 'लॉग', logTitle: 'कार्य लॉग', logEmpty: 'इस कार्य के लिए कोई निष्पादन लॉग उपलब्ध नहीं है।', close: 'बंद करें', copy: 'कॉपी करें', copied: 'कॉपी हो गया!',
         all: 'सभी',
         kpis: { running: 'चल रहा है', queued: 'कतार में', done: 'पूर्ण', failed: 'विफल', cancelled: 'रद्द', total: 'कुल' },
@@ -468,6 +482,8 @@
       document.getElementById('ui-subtitle').textContent = d.subtitle;
       document.getElementById('toggle-new').textContent = d.newTask;
       document.getElementById('clear-btn').textContent = d.clear;
+      document.getElementById('opt-sb-host').textContent = d.sbHost;
+      document.getElementById('opt-sb-docker').textContent = d.sbDocker;
       document.getElementById('btn-run').textContent = d.run;
       document.getElementById('opt-default').textContent = d.defaultAgent;
       document.getElementById('lbl-project').textContent = d.project;
@@ -598,6 +614,21 @@
       }).join('');
     }
 
+    async function loadSettings() {
+      const resp = await fetch('/settings');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const sel = document.getElementById('sandbox-select');
+      if (sel && data.sandboxMode) sel.value = data.sandboxMode;
+    }
+
+    function showSandboxWarn(msg) {
+      const el = document.getElementById('sandbox-warn');
+      if (!el) return;
+      el.textContent = msg || '';
+      el.style.display = msg ? 'block' : 'none';
+    }
+
     async function loadInitial() {
       const resp = await fetch('/tasks?limit=100');
       if (!resp.ok) return;
@@ -699,6 +730,14 @@
           render();
         } catch {}
       });
+      es.addEventListener('settings.updated', (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          const sel = document.getElementById('sandbox-select');
+          if (sel && payload.sandboxMode) sel.value = payload.sandboxMode;
+          showSandboxWarn('');
+        } catch {}
+      });
     }
 
     document.querySelectorAll('.filters button').forEach((btn) => {
@@ -748,7 +787,25 @@
       }
     });
 
+    document.getElementById('sandbox-select').addEventListener('change', async (e) => {
+      const d = getDict();
+      const nextMode = e.target.value;
+      showSandboxWarn('');
+      const resp = await fetch('/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sandboxMode: nextMode }),
+      });
+      if (!resp.ok) {
+        let info = {};
+        try { info = await resp.json(); } catch {}
+        e.target.value = 'host';
+        showSandboxWarn(info.dockerInstalled === false ? d.sbDockerMissing : d.sbDockerOff);
+      }
+    });
+
     initLocaleSelector();
+    loadSettings();
     loadInitial();
     connectSSE();
     setInterval(() => {

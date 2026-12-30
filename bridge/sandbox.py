@@ -7,15 +7,20 @@ What this protects against (zero external deps):
   environments so prompt-injected agents cannot read them via `env`.
 - Structured error classification for observability and retry decisions.
 
-Note: This is NOT an OS-level container/VM sandbox (Docker/Windows Sandbox).
-CLI agents still execute with the host user's filesystem permissions for their
-project toolchain; full container isolation is documented as a future option.
+Note: By default (`SANDBOX_MODE=host`), CLI agents execute with the host user's
+filesystem permissions (zero Docker required). Optional OS container isolation
+(`SANDBOX_MODE=docker`, toggleable in `/ui` or `bridge/config.json`) wraps CLI
+agent execution inside `docker run --rm` mounting only the project folder.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import threading
 from pathlib import Path
+from typing import Any
 
 # Bridge-owned credentials that child CLI agents should NEVER inherit.
 # Provider keys needed by the CLIs themselves (e.g. ANTHROPIC_API_KEY, OPENAI_API_KEY,
@@ -31,6 +36,119 @@ SCRUBBED_ENV_KEYS = frozenset({
     "ALEXA_SKILL_ID",
     "VERIFY_ALEXA_SIGNATURE",
 })
+
+# Only explicit provider/runtime keys are forwarded into Docker containers.
+ALLOWED_CONTAINER_ENV_KEYS = frozenset({
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "QWEN_API_KEY",
+    "ALEXA_BRIDGE_ORIGIN",
+    "PYTHONIOENCODING",
+})
+
+VALID_SANDBOX_MODES = ("host", "docker")
+DEFAULT_DOCKER_IMAGE = "python:3.12-slim"
+
+_cfg_lock = threading.Lock()
+_runtime_sandbox_mode: str = (os.environ.get("SANDBOX_MODE", "host").strip().lower() or "host")
+if _runtime_sandbox_mode not in VALID_SANDBOX_MODES:
+    _runtime_sandbox_mode = "host"
+_runtime_docker_image: str = os.environ.get("SANDBOX_DOCKER_IMAGE", DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
+
+
+def set_sandbox_config(mode: str | None = None, docker_image: str | None = None) -> dict[str, str]:
+    """Update runtime sandbox mode ('host' | 'docker') and Docker image."""
+    global _runtime_sandbox_mode, _runtime_docker_image
+    with _cfg_lock:
+        if mode is not None:
+            norm = str(mode).strip().lower()
+            if norm not in VALID_SANDBOX_MODES:
+                raise ValueError(f"Invalid sandbox mode: {mode!r} (expected 'host' or 'docker')")
+            _runtime_sandbox_mode = norm
+        if docker_image is not None:
+            cleaned = str(docker_image).strip()
+            if cleaned:
+                _runtime_docker_image = cleaned
+        return {"mode": _runtime_sandbox_mode, "dockerImage": _runtime_docker_image}
+
+
+def get_sandbox_config() -> dict[str, str]:
+    with _cfg_lock:
+        return {"mode": _runtime_sandbox_mode, "dockerImage": _runtime_docker_image}
+
+
+def get_docker_status(timeout: float = 2.5) -> dict[str, Any]:
+    """Check whether Docker CLI is installed and the daemon is reachable."""
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return {"installed": False, "running": False, "version": ""}
+    try:
+        res = subprocess.run(
+            [docker_bin, "info", "--format", "{{.ServerVersion}}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=timeout,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        ver = (res.stdout or "").strip()
+        return {"installed": True, "running": res.returncode == 0 and bool(ver), "version": ver if res.returncode == 0 else ""}
+    except Exception:
+        return {"installed": True, "running": False, "version": ""}
+
+
+def wrap_command_for_docker(
+    cmd: list[str],
+    cwd: str | None,
+    env: dict[str, str],
+    *,
+    image: str | None = None,
+) -> list[str]:
+    """Wrap a CLI agent command to run inside an isolated Docker container.
+
+    Mounts only `cwd` at `/workspace`, applies CPU/memory/PID caps, and forwards
+    only allowlisted provider API keys via `-e KEY` (no secrets on argv).
+    """
+    if not cmd:
+        raise SandboxViolationError("Cannot run empty command in Docker sandbox.")
+    if not cwd:
+        raise SandboxViolationError("Docker sandbox requires a validated project directory.")
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        raise SandboxViolationError("Docker sandbox enabled, but 'docker' CLI was not found.")
+    eff_image = (image or get_sandbox_config()["dockerImage"] or DEFAULT_DOCKER_IMAGE).strip()
+
+    # Replace Windows host absolute binary paths (e.g. claude.exe) with bare CLI name for Linux containers.
+    exe = cmd[0]
+    if ("\\" in exe or "/" in exe) and os.path.isabs(exe):
+        exe = Path(exe).stem if exe.lower().endswith((".exe", ".cmd", ".bat")) else Path(exe).name
+    container_cmd = [exe, *cmd[1:]]
+
+    wrapped = [
+        docker_bin,
+        "run",
+        "--rm",
+        "-i",
+        "--network=bridge",
+        "--cpus=2",
+        "--memory=2g",
+        "--pids-limit=256",
+        "-v",
+        f"{cwd}:/workspace",
+        "-w",
+        "/workspace",
+    ]
+    for key in sorted(ALLOWED_CONTAINER_ENV_KEYS):
+        if key in env and env[key]:
+            # Pass key name only so secret values never appear in process argv.
+            wrapped.extend(["-e", key])
+    wrapped.append(eff_image)
+    wrapped.extend(container_cmd)
+    return wrapped
 
 # Sensitive home subdirectories that should never be used as a project cwd.
 _BLOCKED_HOME_SUBDIRS = (
