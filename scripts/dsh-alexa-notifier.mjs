@@ -25,7 +25,7 @@ const {
   isWithinQuietHours,
   summarizeForSpeech,
   formatProtocolSpeech,
-  sendViaVoiceMonkey,
+  sendAnnouncement,
 } = require('./alexa-lib.js');
 
 export const name = 'alexa-agent-bridge-notifier';
@@ -136,9 +136,9 @@ export function apply(ctx) {
 
       // Send asynchronously in-process so it never blocks dsh or spawns Electron windows.
       const creds = loadVoiceMonkeyCredentials(config);
-      void sendViaVoiceMonkey(speech, config, creds)
+      void sendAnnouncement(speech, config, creds)
         .then((res) => {
-          appendLog('INFO', 'Sent dsh turn-stopping announcement via Voice Monkey', {
+          appendLog('INFO', 'Sent dsh turn-stopping announcement', {
             sessionId: session.header?.id || '',
             turn: turnNumber,
             project: displayProject,
@@ -151,7 +151,7 @@ export function apply(ctx) {
           const detail = err?.cause
             ? `${err.message} (${err.cause.code || err.cause.message || err.cause})`
             : err?.message || String(err);
-          appendLog('ERROR', 'dsh Voice Monkey dispatch failed', {
+          appendLog('ERROR', 'dsh TTS dispatch failed', {
             project: displayProject,
             error: detail,
           });

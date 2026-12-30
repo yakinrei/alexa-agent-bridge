@@ -234,40 +234,112 @@ def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], 
         return json.loads(body) if body else {}
 
 
-def speak_via_voicemonkey(text: str, force: bool = False) -> bool:
-    """Send a TTS announcement via Voice Monkey, honoring shared pause & quietHours unless forced."""
-    clean_text = " ".join(text.strip().split())
-    if not clean_text:
+def _read_live_tts_settings() -> dict[str, Any]:
+    """Read live TTS provider settings from env / bridge/.env without requiring restart."""
+    values: dict[str, str] = {}
+    env_path = BASE_DIR / ".env"
+    if env_path.is_file():
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
+                s = raw_line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                values[k.strip()] = v.strip().strip('"').strip("'")
+        except OSError:
+            pass
+
+    def pick(key: str, default: str = "") -> str:
+        return (values.get(key) or os.environ.get(key, "") or default).strip()
+
+    provider = pick("TTS_PROVIDER", "auto").lower()
+    if provider not in ("auto", "alexa_remote", "voicemonkey", "windows_tts"):
+        provider = "auto"
+    remote_port = pick("ALEXA_REMOTE_PORT", "8788") or "8788"
+    return {
+        "provider": provider,
+        "alexa_remote_url": pick("ALEXA_REMOTE_URL", f"http://127.0.0.1:{remote_port}/announce"),
+        "alexa_remote_device": pick("ALEXA_REMOTE_DEVICE", ""),
+        "alexa_remote_mode": "announcement" if pick("ALEXA_REMOTE_MODE", "speak").lower() == "announcement" else "speak",
+        "fallback_windows": pick("TTS_FALLBACK_WINDOWS", "false").lower() in ("1", "true", "yes", "on"),
+        "vm_token": pick("VOICEMONKEY_TOKEN", ""),
+        "vm_device": pick("VOICEMONKEY_DEVICE", ""),
+        "vm_api_version": pick("VOICEMONKEY_API_VERSION", "v3").lower(),
+        "vm_url": pick("VOICEMONKEY_URL", ""),
+    }
+
+
+def _send_via_alexa_remote(clean_text: str, settings: dict[str, Any]) -> bool:
+    payload: dict[str, Any] = {
+        "speech": clean_text,
+        "mode": settings["alexa_remote_mode"],
+    }
+    if settings["alexa_remote_device"]:
+        payload["device"] = settings["alexa_remote_device"]
+    try:
+        _http_post_json(settings["alexa_remote_url"], payload, {}, timeout=8.0)
+        log.info("Local alexa-remote2 announcement sent (%d chars).", len(clean_text))
+        return True
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        log.warning("Local alexa-remote2 HTTP %s: %s", exc.code, body[:200])
+        return False
+    except Exception as exc:
+        log.warning("Local alexa-remote2 unavailable: %s", exc)
         return False
 
-    if not force:
-        shared = load_shared_notifier_config()
-        if shared.get("enabled") is False:
-            log.info("Skipping Voice Monkey announcement (notifier disabled in shared config.json).")
-            return False
-        if is_within_quiet_hours(shared.get("quietHours")):
-            log.info("Skipping Voice Monkey announcement (quietHours active).")
-            return False
 
-    if not VOICEMONKEY_TOKEN or not VOICEMONKEY_DEVICE:
+def _send_via_windows_tts(clean_text: str) -> bool:
+    import base64
+    import subprocess
+
+    if os.name != "nt":
+        return False
+    b64 = base64.b64encode(clean_text.encode("utf-8")).decode("ascii")
+    ps = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:ALEXA_TTS_B64)); "
+        "$s.Speak($t)"
+    )
+    try:
+        env = {**os.environ, "ALEXA_TTS_B64": b64}
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+            env=env,
+            timeout=25,
+            check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        log.info("Windows TTS fallback spoken (%d chars).", len(clean_text))
+        return True
+    except Exception as exc:
+        log.warning("Windows TTS fallback failed: %s", exc)
+        return False
+
+
+def _send_via_voicemonkey_http(clean_text: str, settings: dict[str, Any]) -> bool:
+    token = settings["vm_token"]
+    device = settings["vm_device"]
+    if not token or not device:
         log.warning("Voice Monkey not configured (missing VOICEMONKEY_TOKEN or VOICEMONKEY_DEVICE).")
         return False
 
-    if VOICEMONKEY_API_VERSION == "v2":
-        url = VOICEMONKEY_URL or "https://api-v2.voicemonkey.io/announcement"
+    if settings["vm_api_version"] == "v2":
+        url = settings["vm_url"] or "https://api-v2.voicemonkey.io/announcement"
         payload: dict[str, Any] = {
-            "token": VOICEMONKEY_TOKEN,
-            "device": VOICEMONKEY_DEVICE,
+            "token": token,
+            "device": device,
             "text": clean_text,
         }
         headers: dict[str, str] = {}
     else:
-        url = VOICEMONKEY_URL or "https://api-v3.voicemonkey.io/announce"
+        url = settings["vm_url"] or "https://api-v3.voicemonkey.io/announce"
         payload = {
-            "device": VOICEMONKEY_DEVICE,
+            "device": device,
             "speech": clean_text,
         }
-        headers = {"Authorization": f"Bearer {VOICEMONKEY_TOKEN}"}
+        headers = {"Authorization": f"Bearer {token}"}
 
     try:
         _http_post_json(url, payload, headers, timeout=15.0)
@@ -280,6 +352,45 @@ def speak_via_voicemonkey(text: str, force: bool = False) -> bool:
     except Exception as exc:
         log.error("Voice Monkey request failed: %s", exc)
         return False
+
+
+def speak_via_voicemonkey(text: str, force: bool = False) -> bool:
+    """Dispatch a TTS announcement using the configured local/unlimited or cloud provider."""
+    clean_text = " ".join(text.strip().split())
+    if not clean_text:
+        return False
+
+    if not force:
+        shared = load_shared_notifier_config()
+        if shared.get("enabled") is False:
+            log.info("Skipping announcement (notifier disabled in shared config.json).")
+            return False
+        if is_within_quiet_hours(shared.get("quietHours")):
+            log.info("Skipping announcement (quietHours active).")
+            return False
+
+    settings = _read_live_tts_settings()
+    provider = settings["provider"]
+    if provider == "alexa_remote":
+        order = ["alexa_remote"]
+    elif provider == "windows_tts":
+        order = ["windows_tts"]
+    elif provider == "voicemonkey":
+        order = ["voicemonkey", "alexa_remote"]
+    else:
+        order = ["alexa_remote", "voicemonkey"]
+
+    if settings["fallback_windows"] and "windows_tts" not in order:
+        order.append("windows_tts")
+
+    for target in order:
+        if target == "alexa_remote" and _send_via_alexa_remote(clean_text, settings):
+            return True
+        if target == "voicemonkey" and _send_via_voicemonkey_http(clean_text, settings):
+            return True
+        if target == "windows_tts" and _send_via_windows_tts(clean_text):
+            return True
+    return False
 
 
 def build_alexa_response(

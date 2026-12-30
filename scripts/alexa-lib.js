@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { fileURLToPath } = require('node:url');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -759,6 +760,135 @@ async function sendViaBridge(bridgeUrl, { text, conversationId, project, notifyS
   }
 }
 
+function loadTtsSettings(config) {
+  const configuredEnvPath = resolveEnvPath(config && config.voicemonkeyEnvPath);
+  const externalEnv = configuredEnvPath ? parseDotenvFile(configuredEnvPath) : {};
+  const bridgeEnv = configuredEnvPath === BRIDGE_ENV_PATH ? {} : parseDotenvFile(BRIDGE_ENV_PATH);
+  const localEnv = parseDotenvFile(LOCAL_ENV_PATH);
+  const pick = (key, fallback = '') => {
+    const val = process.env[key] || localEnv[key] || externalEnv[key] || bridgeEnv[key] || fallback;
+    return String(val || '').trim();
+  };
+  const providerRaw = pick('TTS_PROVIDER', 'auto').toLowerCase();
+  const provider = ['auto', 'alexa_remote', 'voicemonkey', 'windows_tts'].includes(providerRaw)
+    ? providerRaw
+    : 'auto';
+  const fallbackWinRaw = pick('TTS_FALLBACK_WINDOWS', 'false').toLowerCase();
+  const fallbackWindows = ['1', 'true', 'yes', 'on'].includes(fallbackWinRaw);
+  const port = pick('ALEXA_REMOTE_PORT', '8788');
+  return {
+    provider,
+    alexaRemoteUrl: pick('ALEXA_REMOTE_URL', `http://127.0.0.1:${port}/announce`),
+    alexaRemoteDevice: pick('ALEXA_REMOTE_DEVICE', ''),
+    alexaRemoteMode: pick('ALEXA_REMOTE_MODE', 'speak').toLowerCase() === 'announcement' ? 'announcement' : 'speak',
+    fallbackWindows,
+  };
+}
+
+async function sendViaAlexaRemote(speech, config, ttsSettings) {
+  const cleanSpeech = String(speech || '').replace(/\s+/g, ' ').trim();
+  if (!cleanSpeech) {
+    throw new Error('Speech text is empty.');
+  }
+  const settings = ttsSettings || loadTtsSettings(config);
+  const body = {
+    speech: cleanSpeech,
+    mode: settings.alexaRemoteMode,
+  };
+  if (settings.alexaRemoteDevice) body.device = settings.alexaRemoteDevice;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(settings.alexaRemoteUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const bodyText = await resp.text();
+    if (!resp.ok) {
+      throw new Error(`alexa-remote HTTP ${resp.status}: ${bodyText.slice(0, 240)}`);
+    }
+    return { ok: true, transport: 'alexa_remote', status: resp.status, body: bodyText };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sendViaWindowsTts(speech) {
+  return new Promise((resolve, reject) => {
+    const cleanSpeech = String(speech || '').replace(/\s+/g, ' ').trim();
+    if (!cleanSpeech) return reject(new Error('Speech text is empty.'));
+    if (process.platform !== 'win32') {
+      return reject(new Error('windows_tts is only available on Windows.'));
+    }
+    const psScript = [
+      'Add-Type -AssemblyName System.Speech',
+      '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+      '$t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:ALEXA_TTS_B64))',
+      '$s.Speak($t)',
+    ].join('; ');
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
+      {
+        detached: false,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          ALEXA_TTS_B64: Buffer.from(cleanSpeech, 'utf8').toString('base64'),
+        },
+      }
+    );
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) resolve({ ok: true, transport: 'windows_tts', status: 200, body: '' });
+      else reject(new Error(`windows_tts exited with code ${code}`));
+    });
+  });
+}
+
+async function sendAnnouncement(speech, config, creds) {
+  const tts = loadTtsSettings(config);
+  const resolvedCreds = creds || loadVoiceMonkeyCredentials(config);
+  const errors = [];
+
+  const order = tts.provider === 'alexa_remote'
+    ? ['alexa_remote']
+    : tts.provider === 'windows_tts'
+      ? ['windows_tts']
+      : tts.provider === 'voicemonkey'
+        ? ['voicemonkey', 'alexa_remote']
+        : ['alexa_remote', 'voicemonkey'];
+
+  if (tts.fallbackWindows && !order.includes('windows_tts')) {
+    order.push('windows_tts');
+  }
+
+  for (const backend of order) {
+    try {
+      if (backend === 'alexa_remote') {
+        return await sendViaAlexaRemote(speech, config, tts);
+      }
+      if (backend === 'voicemonkey') {
+        if (!resolvedCreds.token || !resolvedCreds.device) {
+          throw new Error('Voice Monkey not configured.');
+        }
+        return await sendViaVoiceMonkey(speech, config, resolvedCreds);
+      }
+      if (backend === 'windows_tts') {
+        return await sendViaWindowsTts(speech);
+      }
+    } catch (err) {
+      errors.push(`${backend}: ${err && err.message ? err.message : String(err)}`);
+    }
+  }
+
+  throw new Error(errors.join(' | ') || 'No TTS provider succeeded.');
+}
+
 async function sendViaVoiceMonkey(speech, config, creds) {
   const cleanSpeech = String(speech || '').replace(/\s+/g, ' ').trim();
   if (!cleanSpeech) {
@@ -891,6 +1021,7 @@ module.exports = {
   saveConfig,
   parseDotenvFile,
   loadVoiceMonkeyCredentials,
+  loadTtsSettings,
   syncAntigravityEnvToBridge,
   prettifyProjectName,
   readConversationMeta,
@@ -907,4 +1038,7 @@ module.exports = {
   saveState,
   sendViaBridge,
   sendViaVoiceMonkey,
+  sendViaAlexaRemote,
+  sendViaWindowsTts,
+  sendAnnouncement,
 };

@@ -194,6 +194,28 @@ if ($ServerUp) {
     Write-Host "[OK] server.py started." -ForegroundColor Green
 }
 
+# 1b. Start local alexa-remote2 TTS daemon if cookie is configured (unlimited Echo TTS)
+$CookiePath = Join-Path $env:USERPROFILE ".alexa-agent-bridge\local-tts\alexa-cookie.json"
+$DaemonScript = Join-Path (Split-Path -Parent $BridgeDir) "scripts\alexa-remote-daemon.js"
+$RemotePort = Read-DotEnvValue "ALEXA_REMOTE_PORT"
+if (-not $RemotePort) { $RemotePort = "8788" }
+if ((Test-Path $CookiePath) -and (Test-Path $DaemonScript)) {
+    $RemoteUp = $false
+    try {
+        $null = Invoke-RestMethod "http://127.0.0.1:$RemotePort/health" -TimeoutSec 2
+        $RemoteUp = $true
+    } catch { $RemoteUp = $false }
+    if ($RemoteUp) {
+        Write-Host "[OK] local alexa-remote2 TTS daemon is already running on port $RemotePort." -ForegroundColor Green
+    } else {
+        $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($NodeCmd) {
+            Start-Process -FilePath $NodeCmd.Source -ArgumentList @($DaemonScript, "--serve") -WorkingDirectory (Split-Path -Parent $BridgeDir) -WindowStyle Hidden | Out-Null
+            Write-Host "[OK] Started local alexa-remote2 TTS daemon on port $RemotePort." -ForegroundColor Green
+        }
+    }
+}
+
 # 2. Restart cloudflared quick tunnel and capture the new HTTPS URL
 $CloudflaredExe = Find-Cloudflared
 if (-not $CloudflaredExe) {

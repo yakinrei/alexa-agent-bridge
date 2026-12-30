@@ -24,10 +24,11 @@ const {
   loadConfig,
   saveConfig,
   loadVoiceMonkeyCredentials,
+  loadTtsSettings,
   prettifyProjectName,
   formatProtocolSpeech,
   sendViaBridge,
-  sendViaVoiceMonkey,
+  sendAnnouncement,
 } = require('./alexa-lib');
 
 function maybeReexecWithSystemCa(opts) {
@@ -83,6 +84,7 @@ function readTailLogs(count) {
 
 async function deliverSpeech({ speech, project, conversationId, useBridgeFirst, dryRun, config }) {
   const creds = loadVoiceMonkeyCredentials(config);
+  const tts = loadTtsSettings(config);
 
   if (dryRun) {
     console.log(
@@ -91,7 +93,12 @@ async function deliverSpeech({ speech, project, conversationId, useBridgeFirst, 
           dryRun: true,
           speech,
           chars: speech.length,
-          transport: useBridgeFirst && config.bridgeNotifyUrl ? 'bridge -> voicemonkey' : `voicemonkey_${creds.apiVersion}`,
+          ttsProvider: tts.provider,
+          alexaRemoteUrl: tts.alexaRemoteUrl,
+          fallbackWindows: tts.fallbackWindows,
+          transport: useBridgeFirst && config.bridgeNotifyUrl
+            ? `bridge -> ${tts.provider}`
+            : tts.provider,
           credentialsConfigured: Boolean(creds.token && creds.device),
           credentialsSource: creds.source,
         },
@@ -118,14 +125,14 @@ async function deliverSpeech({ speech, project, conversationId, useBridgeFirst, 
       console.log(JSON.stringify({ ok: true, transport: res.transport, speech }));
       return;
     } catch (bridgeErr) {
-      appendLog('WARN', 'Bridge unreachable, falling back to direct Voice Monkey', {
+      appendLog('WARN', 'Bridge unreachable, falling back to direct TTS', {
         error: bridgeErr.message,
       });
     }
   }
 
-  const res = await sendViaVoiceMonkey(speech, config, creds);
-  appendLog('INFO', 'Sent announcement via Voice Monkey', {
+  const res = await sendAnnouncement(speech, config, creds);
+  appendLog('INFO', 'Sent announcement', {
     project,
     transport: res.transport,
     chars: speech.length,
@@ -195,6 +202,7 @@ async function main() {
 
   if (opts.status) {
     const creds = loadVoiceMonkeyCredentials(config);
+    const tts = loadTtsSettings(config);
     console.log(
       JSON.stringify(
         {
@@ -206,6 +214,7 @@ async function main() {
           skipBridgeConversations: config.skipBridgeConversations,
           quietHours: config.quietHours,
           projectAliases: config.projectAliases,
+          tts: tts,
           voicemonkey: {
             configured: Boolean(creds.token && creds.device),
             apiVersion: creds.apiVersion,

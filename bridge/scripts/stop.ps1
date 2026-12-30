@@ -31,6 +31,22 @@ Get-NetTCPConnection -LocalPort ([int]$Port) -State Listen | ForEach-Object {
     $stopped++
 }
 
+# 2b. Stop local alexa-remote2 TTS daemon listening on ALEXA_REMOTE_PORT (default 8788)
+$RemotePort = "8788"
+if (Test-Path $EnvFile) {
+    foreach ($line in [System.IO.File]::ReadAllLines($EnvFile)) {
+        if ($line -match "^\s*ALEXA_REMOTE_PORT\s*=\s*(\d+)") {
+            $RemotePort = $matches[1]
+            break
+        }
+    }
+}
+Get-NetTCPConnection -LocalPort ([int]$RemotePort) -State Listen | ForEach-Object {
+    Stop-Process -Id $_.OwningProcess -Force
+    Write-Host "[OK] Stopped alexa-remote2 daemon on port $RemotePort (PID $($_.OwningProcess))" -ForegroundColor Green
+    $stopped++
+}
+
 # 3. Stop cloudflared
 Get-Process -Name "cloudflared" | ForEach-Object {
     Stop-Process -Id $_.Id -Force
