@@ -52,6 +52,8 @@ ALLOWED_CONTAINER_ENV_KEYS = frozenset({
 VALID_SANDBOX_MODES = ("host", "docker")
 VALID_PERMISSION_PROFILES = ("trusted", "restricted", "manual_approval")
 DEFAULT_DOCKER_IMAGE = "python:3.12-slim"
+DEFAULT_DOCKER_CPUS = 2
+DEFAULT_DOCKER_MEMORY_GB = 2
 
 
 def normalize_permission_profile(value: str | None) -> str:
@@ -59,16 +61,32 @@ def normalize_permission_profile(value: str | None) -> str:
     norm = (value or "trusted").strip().lower().replace("-", "_")
     return norm if norm in VALID_PERMISSION_PROFILES else "trusted"
 
+
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(float(val))
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, n))
+
+
 _cfg_lock = threading.Lock()
 _runtime_sandbox_mode: str = (os.environ.get("SANDBOX_MODE", "host").strip().lower() or "host")
 if _runtime_sandbox_mode not in VALID_SANDBOX_MODES:
     _runtime_sandbox_mode = "host"
 _runtime_docker_image: str = os.environ.get("SANDBOX_DOCKER_IMAGE", DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
+_runtime_docker_cpus: int = _clamp_int(os.environ.get("SANDBOX_DOCKER_CPUS"), DEFAULT_DOCKER_CPUS, 1, 64)
+_runtime_docker_memory_gb: int = _clamp_int(os.environ.get("SANDBOX_DOCKER_MEMORY_GB"), DEFAULT_DOCKER_MEMORY_GB, 1, 256)
 
 
-def set_sandbox_config(mode: str | None = None, docker_image: str | None = None) -> dict[str, str]:
-    """Update runtime sandbox mode ('host' | 'docker') and Docker image."""
-    global _runtime_sandbox_mode, _runtime_docker_image
+def set_sandbox_config(
+    mode: str | None = None,
+    docker_image: str | None = None,
+    docker_cpus: int | str | None = None,
+    docker_memory_gb: int | str | None = None,
+) -> dict[str, Any]:
+    """Update runtime sandbox mode ('host' | 'docker'), image, CPU count, and RAM limit (GB)."""
+    global _runtime_sandbox_mode, _runtime_docker_image, _runtime_docker_cpus, _runtime_docker_memory_gb
     with _cfg_lock:
         if mode is not None:
             norm = str(mode).strip().lower()
@@ -79,12 +97,26 @@ def set_sandbox_config(mode: str | None = None, docker_image: str | None = None)
             cleaned = str(docker_image).strip()
             if cleaned:
                 _runtime_docker_image = cleaned
-        return {"mode": _runtime_sandbox_mode, "dockerImage": _runtime_docker_image}
+        if docker_cpus is not None:
+            _runtime_docker_cpus = _clamp_int(docker_cpus, _runtime_docker_cpus, 1, max(1, os.cpu_count() or 64))
+        if docker_memory_gb is not None:
+            _runtime_docker_memory_gb = _clamp_int(docker_memory_gb, _runtime_docker_memory_gb, 1, 256)
+        return {
+            "mode": _runtime_sandbox_mode,
+            "dockerImage": _runtime_docker_image,
+            "dockerCpus": _runtime_docker_cpus,
+            "dockerMemoryGb": _runtime_docker_memory_gb,
+        }
 
 
-def get_sandbox_config() -> dict[str, str]:
+def get_sandbox_config() -> dict[str, Any]:
     with _cfg_lock:
-        return {"mode": _runtime_sandbox_mode, "dockerImage": _runtime_docker_image}
+        return {
+            "mode": _runtime_sandbox_mode,
+            "dockerImage": _runtime_docker_image,
+            "dockerCpus": _runtime_docker_cpus,
+            "dockerMemoryGb": _runtime_docker_memory_gb,
+        }
 
 
 def get_docker_status(timeout: float = 2.5) -> dict[str, Any]:
@@ -115,6 +147,8 @@ def wrap_command_for_docker(
     *,
     image: str | None = None,
     network_mode: str = "bridge",
+    cpus: int | None = None,
+    memory_gb: int | None = None,
 ) -> list[str]:
     """Wrap a CLI agent command to run inside an isolated Docker container.
 
@@ -129,8 +163,11 @@ def wrap_command_for_docker(
     docker_bin = shutil.which("docker")
     if not docker_bin:
         raise SandboxViolationError("Docker sandbox enabled, but 'docker' CLI was not found.")
-    eff_image = (image or get_sandbox_config()["dockerImage"] or DEFAULT_DOCKER_IMAGE).strip()
+    cfg = get_sandbox_config()
+    eff_image = (image or cfg["dockerImage"] or DEFAULT_DOCKER_IMAGE).strip()
     eff_net = network_mode if network_mode in ("none", "bridge") else "none"
+    eff_cpus = _clamp_int(cpus if cpus is not None else cfg["dockerCpus"], DEFAULT_DOCKER_CPUS, 1, 64)
+    eff_mem = _clamp_int(memory_gb if memory_gb is not None else cfg["dockerMemoryGb"], DEFAULT_DOCKER_MEMORY_GB, 1, 256)
 
     # Replace Windows host absolute binary paths (e.g. claude.exe) with bare CLI name for Linux containers.
     exe = cmd[0]
@@ -149,8 +186,8 @@ def wrap_command_for_docker(
         "--read-only",
         "--tmpfs",
         "/tmp:rw,noexec,nosuid,size=256m",
-        "--cpus=2",
-        "--memory=2g",
+        f"--cpus={eff_cpus}",
+        f"--memory={eff_mem}g",
         "--pids-limit=256",
         "-v",
         f"{cwd}:/workspace",

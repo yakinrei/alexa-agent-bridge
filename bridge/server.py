@@ -159,7 +159,9 @@ def _load_initial_sandbox_config() -> None:
     if mode not in ("host", "docker"):
         mode = "host"
     image = str(cfg.get("sandboxDockerImage") or os.environ.get("SANDBOX_DOCKER_IMAGE") or "python:3.12-slim").strip()
-    set_sandbox_config(mode=mode, docker_image=image or "python:3.12-slim")
+    cpus = cfg.get("sandboxDockerCpus", os.environ.get("SANDBOX_DOCKER_CPUS", 2))
+    mem = cfg.get("sandboxDockerMemoryGb", os.environ.get("SANDBOX_DOCKER_MEMORY_GB", 2))
+    set_sandbox_config(mode=mode, docker_image=image or "python:3.12-slim", docker_cpus=cpus, docker_memory_gb=mem)
 
 
 _load_initial_sandbox_config()
@@ -685,6 +687,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "sandboxMode": sc["mode"],
                     "sandboxDockerImage": sc["dockerImage"],
+                    "sandboxDockerCpus": sc["dockerCpus"],
+                    "sandboxDockerMemoryGb": sc["dockerMemoryGb"],
+                    "hostCpuCount": os.cpu_count() or 1,
                     "dockerInstalled": dk["installed"],
                     "dockerRunning": dk["running"],
                     "dockerVersion": dk["version"],
@@ -872,15 +877,22 @@ class BridgeHandler(BaseHTTPRequestHandler):
         updated = set_sandbox_config(
             mode=req_mode or None,
             docker_image=str(req_image).strip() if req_image is not None and str(req_image).strip() else None,
+            docker_cpus=data.get("sandboxDockerCpus"),
+            docker_memory_gb=data.get("sandboxDockerMemoryGb"),
         )
         cfg = load_json_file(BRIDGE_CONFIG_PATH)
         cfg["sandboxMode"] = updated["mode"]
         cfg["sandboxDockerImage"] = updated["dockerImage"]
+        cfg["sandboxDockerCpus"] = updated["dockerCpus"]
+        cfg["sandboxDockerMemoryGb"] = updated["dockerMemoryGb"]
         _save_json_file(BRIDGE_CONFIG_PATH, cfg)
 
         payload = {
             "sandboxMode": updated["mode"],
             "sandboxDockerImage": updated["dockerImage"],
+            "sandboxDockerCpus": updated["dockerCpus"],
+            "sandboxDockerMemoryGb": updated["dockerMemoryGb"],
+            "hostCpuCount": os.cpu_count() or 1,
             "dockerInstalled": dk["installed"],
             "dockerRunning": dk["running"],
             "dockerVersion": dk["version"],

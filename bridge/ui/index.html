@@ -183,6 +183,20 @@
     </div>
   </header>
 
+  <div id="docker-res-bar" style="display:none;background:var(--panel-2);border-bottom:1px solid var(--border);padding:10px 24px;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;font-size:13px;">
+    <strong id="lbl-docker-res" style="color:var(--accent);">Docker</strong>
+    <label style="display:inline-flex;align-items:center;gap:6px;">
+      <span id="lbl-docker-cpus" class="muted">CPUs</span>
+      <input id="d-cpus" type="number" min="1" max="64" value="2" style="width:76px;padding:5px 8px;" />
+    </label>
+    <label style="display:inline-flex;align-items:center;gap:6px;">
+      <span id="lbl-docker-ram" class="muted">RAM (GB)</span>
+      <input id="d-ram" type="number" min="1" max="256" value="2" style="width:80px;padding:5px 8px;" />
+    </label>
+    <button id="d-save-btn" class="primary" style="padding:5px 12px;font-size:12px;">Salvar</button>
+    <span id="d-saved-msg" class="sub" style="color:#86efac;"></span>
+  </div>
+
   <main>
     <section class="kpis">
       <div class="card"><div id="lbl-running" class="label">Em execução</div><div id="kpi-running" class="val">0</div></div>
@@ -297,6 +311,7 @@
         cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Ordem', errorWord: 'erro',
         clear: 'Limpar', clearConfirm: 'Limpar tarefas concluídas, falhas e canceladas? Tarefas rodando ou na fila serão mantidas.',
         sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker desligado — abra o Docker Desktop para ativar o modo Docker.', sbDockerMissing: 'Docker não encontrado neste computador.',
+        dRes: 'Recursos Docker:', dCpus: 'CPUs', dRam: 'RAM (GB)', save: 'Salvar', saved: 'Salvo!',
         log: 'Log', logTitle: 'Log da tarefa', logEmpty: 'Nenhum log de execução capturado para esta tarefa.', close: 'Fechar', copy: 'Copiar', copied: 'Copiado!', retry: 'Repetir', approve: 'Aprovar',
         all: 'Todas',
         kpis: { running: 'Em execução', queued: 'Na fila', done: 'Concluídas', failed: 'Falhas', cancelled: 'Canceladas', total: 'Total' },
@@ -316,6 +331,7 @@
         cancel: 'Cancel', cancelling: 'Cancelling…', orderPrefix: 'Task', errorWord: 'error',
         clear: 'Clear', clearConfirm: 'Clear done, failed, and cancelled tasks? Running and queued tasks will be kept.',
         sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker is stopped — open Docker Desktop to enable Docker mode.', sbDockerMissing: 'Docker CLI was not found on this machine.',
+        dRes: 'Docker resources:', dCpus: 'CPUs', dRam: 'RAM (GB)', save: 'Save', saved: 'Saved!',
         log: 'Log', logTitle: 'Task log', logEmpty: 'No execution log captured for this task.', close: 'Close', copy: 'Copy', copied: 'Copied!', retry: 'Retry', approve: 'Approve',
         all: 'All',
         kpis: { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', total: 'Total' },
@@ -335,6 +351,7 @@
         cancel: 'Cancelar', cancelling: 'Cancelando…', orderPrefix: 'Orden', errorWord: 'error',
         clear: 'Limpiar', clearConfirm: '¿Limpiar tareas completadas, fallidas y canceladas? Las que están ejecutando o en cola se mantendrán.',
         sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker está apagado — abre Docker Desktop para activar el modo Docker.', sbDockerMissing: 'Docker no se encontró en este equipo.',
+        dRes: 'Recursos Docker:', dCpus: 'CPUs', dRam: 'RAM (GB)', save: 'Guardar', saved: '¡Guardado!',
         log: 'Log', logTitle: 'Registro de tarea', logEmpty: 'No se capturó ningún registro de ejecución para esta tarea.', close: 'Cerrar', copy: 'Copiar', copied: '¡Copiado!', retry: 'Reintentar', approve: 'Aprobar',
         all: 'Todas',
         kpis: { running: 'En ejecución', queued: 'En cola', done: 'Completadas', failed: 'Fallidas', cancelled: 'Canceladas', total: 'Total' },
@@ -354,6 +371,7 @@
         cancel: 'Annuler', cancelling: 'Annulation…', orderPrefix: 'Tâche', errorWord: 'erreur',
         clear: 'Effacer', clearConfirm: 'Supprimer les tâches terminées, échouées et annulées ? Les tâches en cours ou en file seront conservées.',
         sbHost: 'Sandbox : Hôte', sbDocker: 'Sandbox : Docker', sbDockerOff: 'Docker est arrêté — ouvrez Docker Desktop pour activer le mode Docker.', sbDockerMissing: 'Docker introuvable sur cette machine.',
+        dRes: 'Ressources Docker :', dCpus: 'CPU', dRam: 'RAM (Go)', save: 'Enregistrer', saved: 'Enregistré !',
         log: 'Journal', logTitle: 'Journal de la tâche', logEmpty: 'Aucun journal capturé pour cette tâche.', close: 'Fermer', copy: 'Copier', copied: 'Copié !', retry: 'Relancer', approve: 'Approuver',
         all: 'Toutes',
         kpis: { running: 'En cours', queued: 'En file', done: 'Terminées', failed: 'Échouées', cancelled: 'Annulées', total: 'Total' },
@@ -373,6 +391,7 @@
         cancel: 'Abbrechen', cancelling: 'Abbruch…', orderPrefix: 'Aufgabe', errorWord: 'Fehler',
         clear: 'Leeren', clearConfirm: 'Fertige, fehlgeschlagene und abgebrochene Aufgaben löschen? Laufende und wartende bleiben erhalten.',
         sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker ist gestoppt — öffne Docker Desktop, um den Docker-Modus zu aktivieren.', sbDockerMissing: 'Docker wurde auf diesem Computer nicht gefunden.',
+        dRes: 'Docker-Ressourcen:', dCpus: 'CPUs', dRam: 'RAM (GB)', save: 'Speichern', saved: 'Gespeichert!',
         log: 'Log', logTitle: 'Aufgaben-Log', logEmpty: 'Kein Ausführungs-Log für diese Aufgabe erfasst.', close: 'Schließen', copy: 'Kopieren', copied: 'Kopiert!', retry: 'Wiederholen', approve: 'Genehmigen',
         all: 'Alle',
         kpis: { running: 'Läuft', queued: 'Warteschlange', done: 'Fertig', failed: 'Fehler', cancelled: 'Abgebrochen', total: 'Gesamt' },
@@ -392,6 +411,7 @@
         cancel: 'Annulla', cancelling: 'Annullamento…', orderPrefix: 'Attività', errorWord: 'errore',
         clear: 'Pulisci', clearConfirm: 'Rimuovere le attività completate, fallite e annullate? Quelle in corso o in coda saranno mantenute.',
         sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker è fermo — apri Docker Desktop per attivare la modalità Docker.', sbDockerMissing: 'Docker non trovato su questo computer.',
+        dRes: 'Risorse Docker:', dCpus: 'CPU', dRam: 'RAM (GB)', save: 'Salva', saved: 'Salvato!',
         log: 'Log', logTitle: 'Log attività', logEmpty: 'Nessun log di esecuzione acquisito per questa attività.', close: 'Chiudi', copy: 'Copia', copied: 'Copiato!', retry: 'Riprova', approve: 'Approva',
         all: 'Tutte',
         kpis: { running: 'In corso', queued: 'In coda', done: 'Completate', failed: 'Fallite', cancelled: 'Annullate', total: 'Totale' },
@@ -411,6 +431,7 @@
         cancel: 'Annuleren', cancelling: 'Annuleren…', orderPrefix: 'Taak', errorWord: 'fout',
         clear: 'Wissen', clearConfirm: 'Voltooide, mislukte en geannuleerde taken wissen? Actieve en wachtende taken blijven behouden.',
         sbHost: 'Sandbox: Host', sbDocker: 'Sandbox: Docker', sbDockerOff: 'Docker staat uit — open Docker Desktop om Docker-modus te activeren.', sbDockerMissing: 'Docker is niet gevonden op deze computer.',
+        dRes: 'Docker-bronnen:', dCpus: 'CPUs', dRam: 'RAM (GB)', save: 'Opslaan', saved: 'Opgeslagen!',
         log: 'Log', logTitle: 'Taaklog', logEmpty: 'Geen uitvoeringslog vastgelegd voor deze taak.', close: 'Sluiten', copy: 'Kopiëren', copied: 'Gekopieerd!', retry: 'Opnieuw', approve: 'Goedkeuren',
         all: 'Alle',
         kpis: { running: 'Actief', queued: 'Wachtrij', done: 'Klaar', failed: 'Mislukt', cancelled: 'Geannuleerd', total: 'Totaal' },
@@ -430,6 +451,7 @@
         cancel: 'キャンセル', cancelling: 'キャンセル中…', orderPrefix: '指示', errorWord: 'エラー',
         clear: '履歴をクリア', clearConfirm: '完了・失敗・キャンセル済みのタスクを削除しますか？実行中および待機中のタスクは保持されます。',
         sbHost: 'サンドボックス: ホスト', sbDocker: 'サンドボックス: Docker', sbDockerOff: 'Docker が停止中です。Docker Desktop を起動してください。', sbDockerMissing: 'Docker が見つかりません。',
+        dRes: 'Docker リソース:', dCpus: 'CPU数', dRam: 'RAM (GB)', save: '保存', saved: '保存しました',
         log: 'ログ', logTitle: 'タスクログ', logEmpty: 'このタスクの実行ログはありません。', close: '閉じる', copy: 'コピー', copied: 'コピーしました', retry: '再実行', approve: '承認',
         all: 'すべて',
         kpis: { running: '実行中', queued: '待機中', done: '完了', failed: '失敗', cancelled: 'キャンセル', total: '合計' },
@@ -449,6 +471,7 @@
         cancel: 'रद्द करें', cancelling: 'रद्द हो रहा है…', orderPrefix: 'निर्देश', errorWord: 'त्रुटि',
         clear: 'साफ़ करें', clearConfirm: 'पूर्ण, विफल और रद्द किए गए कार्य हटाएँ? चल रहे और कतार में लगे कार्य सुरक्षित रहेंगे।',
         sbHost: 'सैंडबॉक्स: होस्ट', sbDocker: 'सैंडबॉक्स: Docker', sbDockerOff: 'Docker बंद है — Docker मोड चालू करने के लिए Docker Desktop खोलें।', sbDockerMissing: 'इस कंप्यूटर पर Docker नहीं मिला।',
+        dRes: 'Docker संसाधन:', dCpus: 'CPUs', dRam: 'RAM (GB)', save: 'सहेजें', saved: 'सहेजा गया!',
         log: 'लॉग', logTitle: 'कार्य लॉग', logEmpty: 'इस कार्य के लिए कोई निष्पादन लॉग उपलब्ध नहीं है।', close: 'बंद करें', copy: 'कॉपी करें', copied: 'कॉपी हो गया!', retry: 'दोबारा चलाएँ', approve: 'स्वीकृत करें',
         all: 'सभी',
         kpis: { running: 'चल रहा है', queued: 'कतार में', done: 'पूर्ण', failed: 'विफल', cancelled: 'रद्द', total: 'कुल' },
@@ -484,6 +507,10 @@
       document.getElementById('clear-btn').textContent = d.clear;
       document.getElementById('opt-sb-host').textContent = d.sbHost;
       document.getElementById('opt-sb-docker').textContent = d.sbDocker;
+      document.getElementById('lbl-docker-res').textContent = d.dRes;
+      document.getElementById('lbl-docker-cpus').textContent = d.dCpus;
+      document.getElementById('lbl-docker-ram').textContent = d.dRam;
+      document.getElementById('d-save-btn').textContent = d.save;
       document.getElementById('btn-run').textContent = d.run;
       document.getElementById('opt-default').textContent = d.defaultAgent;
       document.getElementById('lbl-project').textContent = d.project;
@@ -616,12 +643,25 @@
       }).join('');
     }
 
+    function syncDockerBar(data) {
+      const bar = document.getElementById('docker-res-bar');
+      const sel = document.getElementById('sandbox-select');
+      const mode = (data && data.sandboxMode) || (sel ? sel.value : 'host');
+      if (bar) bar.style.display = mode === 'docker' ? 'flex' : 'none';
+      const cpusEl = document.getElementById('d-cpus');
+      const ramEl = document.getElementById('d-ram');
+      if (data && cpusEl && data.sandboxDockerCpus) cpusEl.value = String(data.sandboxDockerCpus);
+      if (data && cpusEl && data.hostCpuCount) cpusEl.max = String(data.hostCpuCount);
+      if (data && ramEl && data.sandboxDockerMemoryGb) ramEl.value = String(data.sandboxDockerMemoryGb);
+    }
+
     async function loadSettings() {
       const resp = await fetch('/settings');
       if (!resp.ok) return;
       const data = await resp.json();
       const sel = document.getElementById('sandbox-select');
       if (sel && data.sandboxMode) sel.value = data.sandboxMode;
+      syncDockerBar(data);
     }
 
     function showSandboxWarn(msg) {
@@ -747,6 +787,7 @@
           const payload = JSON.parse(e.data);
           const sel = document.getElementById('sandbox-select');
           if (sel && payload.sandboxMode) sel.value = payload.sandboxMode;
+          syncDockerBar(payload);
           showSandboxWarn('');
         } catch {}
       });
@@ -812,7 +853,28 @@
         let info = {};
         try { info = await resp.json(); } catch {}
         e.target.value = 'host';
+        syncDockerBar({ sandboxMode: 'host' });
         showSandboxWarn(info.dockerInstalled === false ? d.sbDockerMissing : d.sbDockerOff);
+      } else {
+        const data = await resp.json();
+        syncDockerBar(data);
+      }
+    });
+
+    document.getElementById('d-save-btn').addEventListener('click', async () => {
+      const cpus = Number(document.getElementById('d-cpus').value || 2);
+      const mem = Number(document.getElementById('d-ram').value || 2);
+      const resp = await fetch('/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sandboxDockerCpus: cpus, sandboxDockerMemoryGb: mem }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        syncDockerBar(data);
+        const msg = document.getElementById('d-saved-msg');
+        msg.textContent = getDict().saved;
+        setTimeout(() => { msg.textContent = ''; }, 1800);
       }
     });
 

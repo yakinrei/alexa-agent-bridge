@@ -1413,8 +1413,10 @@ class TestV17SecurityAndRaces(unittest.TestCase):
                 self.assertNotIn("OPENAI_API_KEY", env_r)
                 self.assertNotIn("NOTIFY_SECRET", env_r)
             with patch("shutil.which", return_value="/usr/bin/docker"):
-                wrapped = sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {}, network_mode="none")
+                wrapped = sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {}, network_mode="none", cpus=4, memory_gb=8)
                 self.assertIn("--network=none", wrapped)
+                self.assertIn("--cpus=4", wrapped)
+                self.assertIn("--memory=8g", wrapped)
                 with patch.dict("os.environ", {"SANDBOX_DOCKER_USER": "0:0", "SANDBOX_ALLOW_ROOT": "false"}):
                     with self.assertRaises(sandbox.SandboxViolationError):
                         sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {})
