@@ -975,5 +975,106 @@ class TestAlexaEndToEndAndConcurrency(unittest.TestCase):
                 httpd.server_close()
 
 
+class TestV15ContractsAndReplay(unittest.TestCase):
+    def test_all_adapters_and_base_accept_server_callbacks(self) -> None:
+        import inspect
+        from backends import BACKEND_CLASSES
+        from backends.base import AgentBackend
+
+        required = ("on_start", "should_cancel", "on_heartbeat")
+        base_params = inspect.signature(AgentBackend.run_task).parameters
+        for param in required:
+            self.assertIn(param, base_params, f"AgentBackend.run_task missing {param}")
+
+        for name, cls in BACKEND_CLASSES.items():
+            sig = inspect.signature(cls.run_task).parameters
+            for param in required:
+                self.assertIn(param, sig, f"Backend '{name}' missing {param}")
+
+            # Call real adapter with the exact kwargs server.py passes (mocked I/O)
+            if name == "antigravity":
+                be = cls({"ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:1", "ANTIGRAVITY_CSRF_TOKEN": "tok", "POLL_INTERVAL_SECONDS": "0.01"})
+                with patch.object(be, "call_service", side_effect=[
+                    {"conversation": {"id": "c1"}},
+                    {"state": {"runState": "RUN_STATE_IDLE", "summary": "ok"}},
+                ]):
+                    res = be.run_task(
+                        project_name="demo", target="p1", task="t", prompt="t", tag_id="tag-1",
+                        locale_data=load_locale("en-US")[1], is_notified=lambda _: False,
+                        on_start=lambda _pid: None, should_cancel=lambda: False, on_heartbeat=lambda: None,
+                    )
+                self.assertTrue(res.ok)
+            else:
+                be = cls({"CLI_TIMEOUT_SECONDS": "10"})
+                with patch("shutil.which", return_value=f"/usr/bin/{name}"), patch(
+                    f"backends.{name}.run_cli_command", return_value=(0, "done", "")
+                ) as mock_run:
+                    res = be.run_task(
+                        project_name="demo", target="", task="t", prompt="t", tag_id="tag-1",
+                        locale_data=load_locale("en-US")[1], is_notified=lambda _: False,
+                        on_start=lambda _pid: None, should_cancel=lambda: False, on_heartbeat=lambda: None,
+                    )
+                self.assertTrue(res.ok)
+                self.assertIn("on_start", mock_run.call_args.kwargs)
+                self.assertIn("should_cancel", mock_run.call_args.kwargs)
+                self.assertIn("on_heartbeat", mock_run.call_args.kwargs)
+
+    def test_alexa_request_id_replay_protection_and_hardened_docker_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TaskStore(Path(tmp) / "tasks.db", EventBus())
+            self.assertTrue(store.consume_request_id("amzn1.echo-api.request.abc", ttl_seconds=60))
+            self.assertFalse(store.consume_request_id("amzn1.echo-api.request.abc", ttl_seconds=60))
+            self.assertTrue(store.consume_request_id("amzn1.echo-api.request.xyz", ttl_seconds=60))
+
+            # Verify queued tasks survive mark_interrupted_on_boot while running tasks are marked interrupted
+            t_run = store.create_task(backend="dsh", project="Arena", task_text="was running")
+            store.mark_running(t_run["id"])
+            t_q = store.create_task(backend="dsh", project="Docs", task_text="stay queued")
+            self.assertEqual(store.mark_interrupted_on_boot(), 1)
+            self.assertEqual(store.get_task(t_run["id"])["errorClass"], "interrupted")
+            self.assertEqual(store.get_task(t_q["id"])["status"], "queued")
+            self.assertEqual([x["id"] for x in store.get_queued_tasks()], [t_q["id"]])
+
+            # HTTP /alexa rejects duplicate requestId with 400
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BridgeHandler)
+            port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(server, "TASK_STORE", store), patch.object(
+                    server, "VERIFY_ALEXA_SIGNATURE", False
+                ), patch.object(server, "REQUIRE_ALEXA_SKILL_ID", False), patch.object(
+                    server, "ALEXA_SKILL_ID", ""
+                ):
+                    payload = json.dumps({
+                        "request": {"type": "LaunchRequest", "locale": "pt-BR", "requestId": "req-dup-1"}
+                    }).encode("utf-8")
+                    req1 = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/alexa", data=payload,
+                        headers={"Content-Type": "application/json"}, method="POST",
+                    )
+                    with urllib.request.urlopen(req1, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                    req2 = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/alexa", data=payload,
+                        headers={"Content-Type": "application/json"}, method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req2, timeout=5)
+                    self.assertEqual(ctx.exception.code, 400)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+            proj = Path(tmp) / "p"
+            proj.mkdir()
+            with patch("shutil.which", return_value="/usr/bin/docker"):
+                wrapped = sandbox.wrap_command_for_docker(["claude", "-p", "hi"], str(proj), {})
+            self.assertIn("--cap-drop=ALL", wrapped)
+            self.assertIn("--security-opt=no-new-privileges", wrapped)
+            self.assertIn("--read-only", wrapped)
+            self.assertIn("--tmpfs", wrapped)
+
+
 if __name__ == "__main__":
     unittest.main()

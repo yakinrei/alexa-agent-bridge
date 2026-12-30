@@ -140,6 +140,9 @@ class AgentBackend(ABC):
         tag_id: str,
         locale_data: dict[str, Any],
         is_notified: Callable[[str], bool],
+        on_start: Callable[[int], None] | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+        on_heartbeat: Callable[[], None] | None = None,
     ) -> TaskResult:
         """Execute a task on the backend and return a TaskResult."""
 

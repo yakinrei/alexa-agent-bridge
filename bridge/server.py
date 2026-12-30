@@ -747,7 +747,7 @@ def dispatch_create_project(
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "AlexaAgentBridge/1.4"
+    server_version = "AlexaAgentBridge/1.5"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s - %s", self.client_address[0], fmt % args)
@@ -817,7 +817,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "1.4.0",
+                    "version": "1.5.0",
                     "backend": active.health_info(),
                     "supported_backends": sorted(BACKEND_CLASSES.keys()),
                     "locale_default": BRIDGE_LOCALE,
@@ -1152,6 +1152,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return
 
         req = data.get("request", {}) or {}
+        req_id = str(req.get("requestId") or "").strip()
+        if req_id and not TASK_STORE.consume_request_id(req_id, ttl_seconds=300.0):
+            log.warning("Rejected replayed Alexa requestId=%s", req_id)
+            self._send_json(400, {"error": "Duplicate Alexa requestId"})
+            return
+
         req_type = str(req.get("type", ""))
         locale_code, loc = load_locale(req.get("locale"), BRIDGE_LOCALE)
         intent = req.get("intent", {}) if isinstance(req.get("intent"), dict) else {}
@@ -1615,12 +1621,30 @@ def _match_project_alias(raw_name: str, projects_map: dict[str, str], cutoff: fl
 def main() -> None:
     interrupted = TASK_STORE.mark_interrupted_on_boot()
     if interrupted:
-        log.warning("Marked %d leftover task(s) as interrupted after restart.", interrupted)
+        log.warning("Marked %d leftover running task(s) as interrupted after restart.", interrupted)
+    queued = TASK_STORE.get_queued_tasks()
+    if queued:
+        _, default_loc = load_locale(BRIDGE_LOCALE, BRIDGE_LOCALE)
+        for q_task in queued:
+            qid = int(q_task["id"])
+            q_proj = str(q_task.get("project") or "")
+            q_text = str(q_task.get("task") or "")
+            q_backend = str(q_task.get("backend") or "")
+            q_origin = str(q_task.get("origin") or "alexa")
+            be_override = q_backend if q_backend and q_backend != DEFAULT_BACKEND else ""
+            TASK_SCHEDULER.submit(
+                qid,
+                q_proj,
+                lambda _p=q_proj, _t=q_text, _b=be_override, _id=qid, _o=q_origin: dispatch_task(
+                    _p, _t, default_loc, _b, _id, _o
+                ),
+            )
+        log.info("Recovered %d queued task(s) after restart.", len(queued))
     backend = get_backend(DEFAULT_BACKEND)
     projects = _list_all_projects(backend)
     server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
     log.info(
-        "Alexa Agent Bridge v1.4 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, ui=http://%s:%d/ui)",
+        "Alexa Agent Bridge v1.5 listening on http://%s:%d (backend=%s, locale=%s, verify_sig=%s, require_skill_id=%s, max_concurrent=%d, sandbox=%s, ui=http://%s:%d/ui)",
         HOST,
         PORT,
         backend.name,
@@ -1628,6 +1652,7 @@ def main() -> None:
         VERIFY_ALEXA_SIGNATURE,
         REQUIRE_ALEXA_SKILL_ID,
         MAX_CONCURRENT_TASKS,
+        get_sandbox_config()["mode"],
         HOST,
         PORT,
     )

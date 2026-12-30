@@ -1,0 +1,23 @@
+# Optional hardened sandbox image for Alexa Agent Bridge (SANDBOX_MODE=docker).
+# Build:
+#   docker build -f bridge/Dockerfile.sandbox -t aab-sandbox:latest bridge
+# Then set in bridge/.env:
+#   SANDBOX_DOCKER_IMAGE=aab-sandbox:latest
+#
+# Note: Only install the CLI agent(s) you actually use and keep the image minimal.
+
+FROM node:22-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Uncomment the CLI agent(s) you want available inside the sandbox:
+# RUN npm install -g @anthropic-ai/claude-code @openai/codex
+
+# Run as a non-root user with writable home inside /tmp when rootfs is --read-only
+ENV HOME=/tmp/agent-home \
+    NPM_CONFIG_CACHE=/tmp/npm-cache \
+    PYTHONIOENCODING=utf-8
+
+WORKDIR /workspace

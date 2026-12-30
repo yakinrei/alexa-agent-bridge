@@ -2,6 +2,17 @@
 
 All notable architectural changes to **Alexa Agent Bridge** are documented here, including **why** we changed each component and **what** replaced it.
 
+## 2026-12-30 — v1.5 Consolidation (Replay Idempotency, Hardened Docker, Adapter Contracts & Queue Recovery)
+
+### Security & Isolation
+- **Persistent Alexa `requestId` idempotency (`consumed_requests` in `bridge/task_store.py`):** blocks duplicate/replayed requests even *within* the ±150s `request.timestamp` window (`HTTP 400 Duplicate Alexa requestId`), with automatic TTL cleanup.
+- **Hardened optional Docker sandbox (`bridge/sandbox.py`):** added `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=256m`, and non-root `--user` support (`SANDBOX_DOCKER_USER`, automatic host UID:GID on POSIX). Added starter template `bridge/Dockerfile.sandbox`.
+
+### Reliability & Contracts
+- **Aligned `AgentBackend.run_task()` abstract signature (`bridge/backends/base.py`)** with all 4 concrete adapters (`on_start`, `should_cancel`, `on_heartbeat`) and added `TestV15ContractsAndReplay` contract tests verifying every adapter accepts the exact kwargs used by `server.py`.
+- **Recoverable queued tasks on restart (`bridge/task_store.py`, `bridge/server.py`):** `mark_interrupted_on_boot()` now marks only leftover `running` tasks as `interrupted`, while `queued` tasks are preserved and re-submitted to `TaskScheduler` automatically on boot.
+- **UI & Alexa NLU polish (carried from post-1.4 fixes):** added bottom **Clear** button (`POST /tasks/clear`, resets ID sequence to `#1` when empty), optional **Sandbox: Host / Docker** toggle (`GET/POST /settings`), and 2-step order rescue for `StatusIntent`/`CancelTaskIntent` plus tightened locale samples.
+
 ## 2026-12-30 — v1.4 Concurrency Limiter, Voice Status/Cancel, Per-Task Logs & CI
 
 ### Orchestration & Concurrency

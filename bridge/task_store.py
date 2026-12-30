@@ -20,6 +20,7 @@ import json
 import queue
 import sqlite3
 import threading
+import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
@@ -205,6 +206,15 @@ class TaskStore:
                     con.execute("ALTER TABLE tasks ADD COLUMN output_log TEXT NOT NULL DEFAULT ''")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_norm, id DESC)")
+                con.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS consumed_requests (
+                        request_id TEXT PRIMARY KEY,
+                        expires_at REAL NOT NULL
+                    )
+                    """
+                )
+                con.execute("CREATE INDEX IF NOT EXISTS idx_consumed_expires ON consumed_requests(expires_at)")
                 con.commit()
             finally:
                 con.close()
@@ -396,7 +406,32 @@ class TaskStore:
         self._emit(f"task.{status}", task)
         return task
 
+    def consume_request_id(self, request_id: str, ttl_seconds: float = 300.0) -> bool:
+        """Atomically record an Alexa requestId for intra-window replay protection.
+
+        Returns True if this requestId is fresh (first time seen within TTL),
+        or False if it was already consumed (duplicate/replay).
+        """
+        rid = (request_id or "").strip()
+        if not rid:
+            return True
+        now_ts = time.time()
+        expires = now_ts + max(1.0, float(ttl_seconds))
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("DELETE FROM consumed_requests WHERE expires_at <= ?", (now_ts,))
+                cur = con.execute(
+                    "INSERT OR IGNORE INTO consumed_requests (request_id, expires_at) VALUES (?, ?)",
+                    (rid, expires),
+                )
+                con.commit()
+                return int(cur.rowcount or 0) == 1
+            finally:
+                con.close()
+
     def mark_interrupted_on_boot(self) -> int:
+        """Mark leftover running tasks as interrupted while preserving queued tasks for recovery."""
         now = _utc_now_iso()
         with self._lock:
             con = self._connect()
@@ -407,12 +442,22 @@ class TaskStore:
                     SET status='failed', error_class='interrupted',
                         error_message='Bridge restarted while task was active.',
                         pid=NULL, updated_at=?, finished_at=?
-                    WHERE status IN ('queued', 'running')
+                    WHERE status = 'running'
                     """,
                     (now, now),
                 )
                 con.commit()
                 return int(cur.rowcount or 0)
+            finally:
+                con.close()
+
+    def get_queued_tasks(self) -> list[dict[str, Any]]:
+        """Return queued tasks oldest-first so the scheduler can recover them after restart."""
+        with self._lock:
+            con = self._connect()
+            try:
+                rows = con.execute("SELECT * FROM tasks WHERE status='queued' ORDER BY id ASC").fetchall()
+                return [d for d in (self._row_to_dict(r) for r in rows) if d is not None]
             finally:
                 con.close()
 

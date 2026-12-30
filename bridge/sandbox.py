@@ -134,6 +134,11 @@ def wrap_command_for_docker(
         "--rm",
         "-i",
         "--network=bridge",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=256m",
         "--cpus=2",
         "--memory=2g",
         "--pids-limit=256",
@@ -142,6 +147,11 @@ def wrap_command_for_docker(
         "-w",
         "/workspace",
     ]
+    docker_user = os.environ.get("SANDBOX_DOCKER_USER", "").strip()
+    if docker_user:
+        wrapped.extend(["--user", docker_user])
+    elif os.name != "nt" and hasattr(os, "getuid") and hasattr(os, "getgid"):
+        wrapped.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
     for key in sorted(ALLOWED_CONTAINER_ENV_KEYS):
         if key in env and env[key]:
             # Pass key name only so secret values never appear in process argv.
