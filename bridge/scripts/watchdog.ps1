@@ -37,15 +37,70 @@ function Read-DotEnvValue([string]$Key) {
 
 $Port = Read-DotEnvValue "BRIDGE_PORT"
 if (-not $Port) { $Port = "8787" }
+$RemotePort = Read-DotEnvValue "ALEXA_REMOTE_PORT"
+if (-not $RemotePort) { $RemotePort = "8788" }
+$TtsProvider = (Read-DotEnvValue "TTS_PROVIDER").ToLower()
+if (-not $TtsProvider) { $TtsProvider = "auto" }
+$PluginRoot = Split-Path -Parent $BridgeDir
+$DaemonScript = Join-Path $PluginRoot "scripts\alexa-remote-daemon.js"
+$CookiePath = Join-Path $env:USERPROFILE ".alexa-agent-bridge\local-tts\alexa-cookie.json"
+
+function Check-And-HealLocalTts {
+    if ($TtsProvider -notin @("auto", "alexa_remote")) { return }
+    if (-not (Test-Path $DaemonScript)) { return }
+    if (-not (Test-Path $CookiePath) -and $TtsProvider -ne "alexa_remote") { return }
+
+    $remoteHealth = $null
+    try {
+        $remoteHealth = Invoke-RestMethod "http://127.0.0.1:$RemotePort/health" -TimeoutSec 3
+    } catch {
+        $remoteHealth = $null
+    }
+
+    if (-not $remoteHealth) {
+        Write-WatchdogLog "[HEAL-TTS] Local alexa-remote2 daemon not responding on port $RemotePort; starting hidden..."
+        $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        if ($NodeCmd) {
+            Start-Process -FilePath $NodeCmd.Source -ArgumentList @($DaemonScript, "--serve") -WorkingDirectory $PluginRoot -WindowStyle Hidden | Out-Null
+            Start-Sleep -Seconds 2
+            try { $remoteHealth = Invoke-RestMethod "http://127.0.0.1:$RemotePort/health" -TimeoutSec 4 } catch { }
+        }
+        if (-not $remoteHealth) { return }
+    }
+
+    if ($remoteHealth.ready -eq $true) { return }
+
+    if ($remoteHealth.loginRequired -eq $true -or -not $remoteHealth.cookieExists) {
+        if ($remoteHealth.loginProxyActive -eq $true) { return }
+        Write-WatchdogLog "[HEAL-TTS] Amazon session expired/missing; opening browser login page once for the user..."
+        try {
+            $res = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$RemotePort/login/open" -ContentType "application/json" -Body '{"openBrowser":true}' -TimeoutSec 5
+            Write-WatchdogLog "[HEAL-TTS] login/open -> started=$($res.started) cooldown=$($res.cooldown) url=$($res.loginUrl)"
+        } catch {
+            Write-WatchdogLog "[HEAL-TTS] login/open failed: $($_.Exception.Message)"
+        }
+        return
+    }
+
+    Write-WatchdogLog "[HEAL-TTS] Daemon alive but ready=false (error=$($remoteHealth.lastError)); calling /reload..."
+    try {
+        $rel = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$RemotePort/reload" -TimeoutSec 10
+        Write-WatchdogLog "[HEAL-TTS] /reload ok=$($rel.ok) device=$($rel.selectedDevice.name)"
+    } catch {
+        Write-WatchdogLog "[HEAL-TTS] /reload failed: $($_.Exception.Message)"
+    }
+}
 
 if ($Once) {
     Write-WatchdogLog "[WATCHDOG] One-shot mode (-Once): checks once, heals once if broken, and exits."
 } else {
-    Write-WatchdogLog "[WATCHDOG] Started (interval=${IntervalSeconds}s, port=$Port)"
+    Write-WatchdogLog "[WATCHDOG] Started (interval=${IntervalSeconds}s, port=$Port, remotePort=$RemotePort)"
 }
 $ConsecutiveFails = 0
 
 while ($true) {
+    Check-And-HealLocalTts
+
     $localOk = $false
     $cfOk = $false
     $publicOk = $false

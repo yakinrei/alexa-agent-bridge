@@ -276,17 +276,39 @@ def _send_via_alexa_remote(clean_text: str, settings: dict[str, Any]) -> bool:
     }
     if settings["alexa_remote_device"]:
         payload["device"] = settings["alexa_remote_device"]
-    try:
-        _http_post_json(settings["alexa_remote_url"], payload, {}, timeout=8.0)
-        log.info("Local alexa-remote2 announcement sent (%d chars).", len(clean_text))
-        return True
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        log.warning("Local alexa-remote2 HTTP %s: %s", exc.code, body[:200])
-        return False
-    except Exception as exc:
-        log.warning("Local alexa-remote2 unavailable: %s", exc)
-        return False
+    url = settings["alexa_remote_url"]
+    reload_url = re.sub(r"/announce/?$", "/reload", url, flags=re.IGNORECASE)
+
+    for attempt in (1, 2):
+        try:
+            _http_post_json(url, payload, {}, timeout=8.0)
+            if attempt > 1:
+                log.info("Local alexa-remote2 recovered after one-shot /reload retry.")
+            log.info("Local alexa-remote2 announcement sent (%d chars).", len(clean_text))
+            return True
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            login_required = False
+            try:
+                login_required = bool(json.loads(body).get("loginRequired"))
+            except Exception:
+                pass
+            if login_required:
+                log.warning("Local alexa-remote2 requires browser login (daemon opens page automatically).")
+                return False
+            log.warning("Local alexa-remote2 HTTP %s (attempt %d/2): %s", exc.code, attempt, body[:200])
+            if attempt == 1 and exc.code in (500, 503):
+                try:
+                    _http_post_json(reload_url, {}, {}, timeout=10.0)
+                except Exception as rel_exc:
+                    log.warning("Local alexa-remote2 /reload failed: %s", rel_exc)
+                    return False
+                continue
+            return False
+        except Exception as exc:
+            log.warning("Local alexa-remote2 unavailable: %s", exc)
+            return False
+    return False
 
 
 def _send_via_windows_tts(clean_text: str) -> bool:

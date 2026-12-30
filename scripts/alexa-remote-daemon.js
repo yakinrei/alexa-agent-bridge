@@ -166,8 +166,11 @@ function openBrowser(url) {
 }
 
 function baseInitOptions(cfg, overrides = {}) {
+  const proxyLang = cfg.acceptLanguage.replace('-', '_');
   const opts = {
     amazonPage: cfg.amazonPage,
+    baseAmazonPage: cfg.amazonPage,
+    amazonPageProxyLanguage: proxyLang,
     acceptLanguage: cfg.acceptLanguage,
     bluetooth: false,
     notifications: false,
@@ -241,22 +244,128 @@ async function runLoginMode(cfg) {
   try { alexa.stop(); } catch { }
 }
 
+function isLoginRequiredError(errMsg) {
+  const s = String(errMsg || '').toLowerCase();
+  return (
+    s.includes('cookie_missing')
+    || s.includes('login')
+    || s.includes('no access token')
+    || s.includes('re-auth')
+    || s.includes('unauth')
+    || s.includes('401')
+    || s.includes('registration data')
+  );
+}
+
 function createDaemon(cfg) {
   const cPath = cookieFilePath(cfg.homeDir);
+  const LOGIN_OPEN_COOLDOWN_MS = 30 * 60 * 1000;
   const state = {
     alexa: null,
     ready: false,
     initializing: false,
+    loginRequired: false,
+    loginProxyActive: false,
+    lastLoginOpenAt: 0,
     lastError: '',
     lastRefreshAt: null,
     selectedDevice: null,
   };
+  const loginUrl = `http://127.0.0.1:${cfg.proxyPort}`;
+
+  function attachCookieListener(alexa) {
+    alexa.on('cookie', () => {
+      try {
+        const data = alexa.cookieData || (alexa.cookie ? { localCookie: alexa.cookie, csrf: alexa.csrf } : null);
+        if (data && (data.localCookie || data.refreshToken)) {
+          saveCookieAtomic(cPath, data);
+          state.lastRefreshAt = new Date().toISOString();
+          state.loginRequired = false;
+        }
+      } catch (err) {
+        appendLog('WARN', 'Failed to persist refreshed alexa cookie', { error: err.message });
+      }
+    });
+  }
+
+  function startBrowserLoginFlow(shouldOpenBrowser = true) {
+    const now = Date.now();
+    if (state.loginProxyActive) {
+      if (shouldOpenBrowser && now - state.lastLoginOpenAt > LOGIN_OPEN_COOLDOWN_MS) {
+        state.lastLoginOpenAt = now;
+        openBrowser(loginUrl);
+      }
+      return { started: false, alreadyActive: true, loginUrl };
+    }
+    if (now - state.lastLoginOpenAt < LOGIN_OPEN_COOLDOWN_MS && shouldOpenBrowser) {
+      return { started: false, cooldown: true, loginUrl };
+    }
+
+    let AlexaRemote;
+    try {
+      AlexaRemote = loadAlexaRemoteClass(cfg.homeDir);
+    } catch (err) {
+      state.lastError = err.message;
+      return { started: false, error: err.message, loginUrl };
+    }
+
+    state.loginProxyActive = true;
+    state.lastLoginOpenAt = now;
+    const loginAlexa = new AlexaRemote();
+    attachCookieListener(loginAlexa);
+
+    appendLog('INFO', 'Starting one-time Amazon login proxy for user re-authentication', { loginUrl });
+    if (shouldOpenBrowser) {
+      setTimeout(() => openBrowser(loginUrl), 1000);
+    }
+
+    loginAlexa.init(
+      baseInitOptions(cfg, {
+        proxyOnly: true,
+        proxyOwnIp: '127.0.0.1',
+        proxyPort: cfg.proxyPort,
+        proxyLogLevel: 'warn',
+        logger: () => { },
+      }),
+      (err) => {
+        state.loginProxyActive = false;
+        try { loginAlexa.stopProxyServer(); } catch { }
+        if (err) {
+          state.lastError = err.message || String(err);
+          state.loginRequired = true;
+          appendLog('WARN', 'Amazon browser login flow ended with error', { error: state.lastError });
+          try { loginAlexa.stop(); } catch { }
+          return;
+        }
+        try {
+          const data = loginAlexa.cookieData || (loginAlexa.cookie ? { localCookie: loginAlexa.cookie, csrf: loginAlexa.csrf } : null);
+          if (data) saveCookieAtomic(cPath, data);
+        } catch { }
+        if (state.alexa) {
+          try { state.alexa.stop(); } catch { }
+        }
+        state.alexa = loginAlexa;
+        state.ready = true;
+        state.loginRequired = false;
+        state.lastError = '';
+        state.lastLoginOpenAt = 0;
+        state.lastRefreshAt = new Date().toISOString();
+        state.selectedDevice = pickDevice(loginAlexa, cfg.defaultDevice);
+        appendLog('INFO', 'Browser login completed; local alexa-remote2 daemon ready', {
+          device: state.selectedDevice ? state.selectedDevice.name : '(none)',
+        });
+      }
+    );
+
+    return { started: true, alreadyActive: false, loginUrl };
+  }
 
   async function initAlexa() {
     if (state.initializing) return;
     const saved = loadSavedCookie(cPath);
     if (!saved) {
       state.ready = false;
+      state.loginRequired = true;
       state.lastError = 'cookie_missing';
       return;
     }
@@ -268,16 +377,7 @@ function createDaemon(cfg) {
         try { state.alexa.stop(); } catch { }
       }
       const alexa = new AlexaRemote();
-      alexa.on('cookie', () => {
-        try {
-          if (alexa.cookieData && (alexa.cookieData.localCookie || alexa.cookieData.refreshToken)) {
-            saveCookieAtomic(cPath, alexa.cookieData);
-            state.lastRefreshAt = new Date().toISOString();
-          }
-        } catch (err) {
-          appendLog('WARN', 'Failed to persist refreshed alexa cookie', { error: err.message });
-        }
-      });
+      attachCookieListener(alexa);
 
       await new Promise((resolve, reject) => {
         alexa.init(
@@ -291,7 +391,9 @@ function createDaemon(cfg) {
 
       state.alexa = alexa;
       state.ready = true;
+      state.loginRequired = false;
       state.lastError = '';
+      state.lastLoginOpenAt = 0;
       state.lastRefreshAt = new Date().toISOString();
       state.selectedDevice = pickDevice(alexa, cfg.defaultDevice);
       appendLog('INFO', 'Local alexa-remote2 daemon ready', {
@@ -301,7 +403,11 @@ function createDaemon(cfg) {
     } catch (err) {
       state.ready = false;
       state.lastError = err && err.message ? err.message : String(err);
-      appendLog('ERROR', 'Local alexa-remote2 init failed', { error: state.lastError });
+      state.loginRequired = isLoginRequiredError(state.lastError);
+      appendLog('ERROR', 'Local alexa-remote2 init failed', {
+        error: state.lastError,
+        loginRequired: state.loginRequired,
+      });
     } finally {
       state.initializing = false;
     }
@@ -362,6 +468,9 @@ function createDaemon(cfg) {
         ready: state.ready,
         initializing: state.initializing,
         cookieExists: fs.existsSync(cPath),
+        loginRequired: state.loginRequired,
+        loginProxyActive: state.loginProxyActive,
+        loginUrl,
         selectedDevice: state.selectedDevice,
         deviceCount: devices.length,
         lastRefreshAt: state.lastRefreshAt,
@@ -374,10 +483,24 @@ function createDaemon(cfg) {
       return sendJson(res, 200, { ok: state.ready, devices });
     }
 
+    if (req.method === 'POST' && urlPath === '/login/open') {
+      let openIt = true;
+      try {
+        const body = await readJsonBody(req);
+        if (body && body.openBrowser === false) openIt = false;
+      } catch {
+        // Default to opening browser.
+      }
+      const result = startBrowserLoginFlow(openIt);
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
     if (req.method === 'POST' && urlPath === '/reload') {
       await initAlexa();
       return sendJson(res, state.ready ? 200 : 503, {
         ok: state.ready,
+        loginRequired: state.loginRequired,
+        loginUrl,
         lastError: state.lastError,
         selectedDevice: state.selectedDevice,
       });
@@ -393,10 +516,15 @@ function createDaemon(cfg) {
           await initAlexa();
         }
         if (!state.ready || !state.alexa) {
+          const needsLogin = state.loginRequired || !fs.existsSync(cPath);
+          if (needsLogin) {
+            startBrowserLoginFlow(true);
+          }
           return sendJson(res, 503, {
             ok: false,
             error: state.lastError || 'alexa_remote_not_ready',
-            loginRequired: !fs.existsSync(cPath),
+            loginRequired: needsLogin,
+            loginUrl,
           });
         }
 
@@ -426,8 +554,19 @@ function createDaemon(cfg) {
         });
       } catch (err) {
         const detail = err && err.message ? err.message : String(err);
-        appendLog('ERROR', 'Local alexa-remote2 announce failed', { error: detail });
-        return sendJson(res, 500, { ok: false, error: detail });
+        const needsLogin = isLoginRequiredError(detail);
+        if (needsLogin) {
+          state.ready = false;
+          state.loginRequired = true;
+          startBrowserLoginFlow(true);
+        }
+        appendLog('ERROR', 'Local alexa-remote2 announce failed', { error: detail, loginRequired: needsLogin });
+        return sendJson(res, needsLogin ? 503 : 500, {
+          ok: false,
+          error: detail,
+          loginRequired: needsLogin,
+          loginUrl,
+        });
       }
     }
 

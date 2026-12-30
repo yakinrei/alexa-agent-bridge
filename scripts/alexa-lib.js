@@ -785,35 +785,65 @@ function loadTtsSettings(config) {
   };
 }
 
-async function sendViaAlexaRemote(speech, config, ttsSettings) {
+async function postJsonShort(url, body, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(body || {}),
+      signal: controller.signal,
+    });
+    const bodyText = await resp.text();
+    let parsed = null;
+    try { parsed = bodyText ? JSON.parse(bodyText) : null; } catch { }
+    return { ok: resp.ok, status: resp.status, bodyText, parsed };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendViaAlexaRemote(speech, config, ttsSettings, options = {}) {
   const cleanSpeech = String(speech || '').replace(/\s+/g, ' ').trim();
   if (!cleanSpeech) {
     throw new Error('Speech text is empty.');
   }
   const settings = ttsSettings || loadTtsSettings(config);
+  const allowHeal = options.allowHeal !== false;
   const body = {
     speech: cleanSpeech,
     mode: settings.alexaRemoteMode,
   };
   if (settings.alexaRemoteDevice) body.device = settings.alexaRemoteDevice;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const resp = await fetch(settings.alexaRemoteUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    const bodyText = await resp.text();
-    if (!resp.ok) {
-      throw new Error(`alexa-remote HTTP ${resp.status}: ${bodyText.slice(0, 240)}`);
-    }
-    return { ok: true, transport: 'alexa_remote', status: resp.status, body: bodyText };
-  } finally {
-    clearTimeout(timer);
+  const first = await postJsonShort(settings.alexaRemoteUrl, body, 8000);
+  if (first.ok) {
+    return { ok: true, transport: 'alexa_remote', status: first.status, body: first.bodyText };
   }
+
+  // If the daemon says re-login is needed, it has already opened the browser once (cooldown-guarded).
+  if (first.parsed && first.parsed.loginRequired) {
+    throw new Error(`alexa-remote login required (browser opened): ${first.bodyText.slice(0, 200)}`);
+  }
+
+  // One-shot auto-heal: reload cookie/session once and retry the announcement once.
+  if (allowHeal && (first.status === 500 || first.status === 503)) {
+    const reloadUrl = settings.alexaRemoteUrl.replace(/\/announce\/?$/i, '/reload');
+    try {
+      await postJsonShort(reloadUrl, {}, 10000);
+      const retry = await postJsonShort(settings.alexaRemoteUrl, body, 8000);
+      if (retry.ok) {
+        appendLog('INFO', 'Local alexa-remote2 recovered after one-shot /reload retry');
+        return { ok: true, transport: 'alexa_remote', status: retry.status, body: retry.bodyText };
+      }
+      throw new Error(`alexa-remote HTTP ${retry.status}: ${retry.bodyText.slice(0, 240)}`);
+    } catch (retryErr) {
+      throw new Error(retryErr && retryErr.message ? retryErr.message : String(retryErr));
+    }
+  }
+
+  throw new Error(`alexa-remote HTTP ${first.status}: ${first.bodyText.slice(0, 240)}`);
 }
 
 function sendViaWindowsTts(speech) {
